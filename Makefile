@@ -101,6 +101,22 @@ test-htmlblock-window: test/htmlblock_window.c $(ISSUE67_SRC)
 		-o ./test/htmlblock_window.out test/htmlblock_window.c $(ISSUE67_SRC)
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./test/htmlblock_window.out
 
+SMARTYPANTS_SRC = \
+	src/buffer.c \
+	src/escape.c \
+	src/html.c \
+	src/html_blocks.c \
+	src/html5_blocks.c \
+	src/html_smartypants.c \
+	src/hash.c \
+	src/version.c
+
+test-smartypants-bounds: test/smartypants_bounds.c $(SMARTYPANTS_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/smartypants_bounds.out test/smartypants_bounds.c $(SMARTYPANTS_SRC)
+	ASAN_OPTIONS=halt_on_error=1 ./test/smartypants_bounds.out
+
 # Housekeeping
 
 clean:

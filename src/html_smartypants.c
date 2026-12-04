@@ -128,7 +128,7 @@ smartypants_squote(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t pr
 
 		/* Tom's, isn't, I'm, I'd */
 		if ((t1 == 's' || t1 == 't' || t1 == 'm' || t1 == 'd') &&
-			(size == 3 || word_boundary(text[2]))) {
+			(size <= 3 || word_boundary(text[2]))) {
 			HOEDOWN_BUFPUTSL(ob, "&rsquo;");
 			return 0;
 		}
@@ -140,14 +140,14 @@ smartypants_squote(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t pr
 			if (((t1 == 'r' && t2 == 'e') ||
 				(t1 == 'l' && t2 == 'l') ||
 				(t1 == 'v' && t2 == 'e')) &&
-				(size == 4 || word_boundary(text[3]))) {
+				(size <= 4 || word_boundary(text[3]))) {
 				HOEDOWN_BUFPUTSL(ob, "&rsquo;");
 				return 0;
 			}
 		}
 	}
 
-	if (smartypants_quotes(ob, previous_char, size > 0 ? text[1] : 0, 's', &smrt->in_squote))
+	if (smartypants_quotes(ob, previous_char, size > 1 ? text[1] : 0, 's', &smrt->in_squote))
 		return 0;
 
 	hoedown_buffer_put(ob, squote_text, squote_size);
@@ -297,7 +297,7 @@ smartypants_cb__number(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 static size_t
 smartypants_cb__dquote(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size)
 {
-	if (!smartypants_quotes(ob, previous_char, size > 0 ? text[1] : 0, 'd', &smrt->in_dquote))
+	if (!smartypants_quotes(ob, previous_char, size > 1 ? text[1] : 0, 'd', &smrt->in_dquote))
 		HOEDOWN_BUFPUTSL(ob, "&quot;");
 
 	return 0;
@@ -319,7 +319,7 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 		while (i + 3 < size && memcmp(text + i, "-->",  3) != 0)
 			i++;
 		i += 3;
-		hoedown_buffer_put(ob, text, i + 1);
+		hoedown_buffer_put(ob, text, i < size ? i + 1 : size);
 		return i;
 	}
 
@@ -349,7 +349,7 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 			i++;
 	}
 
-	hoedown_buffer_put(ob, text, i + 1);
+	hoedown_buffer_put(ob, text, i < size ? i + 1 : size);
 	return i;
 }
 
