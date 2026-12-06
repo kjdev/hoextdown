@@ -1731,6 +1731,8 @@ char_math(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
  *********************************/
 
 /* is_empty • returns the line length when it is empty, 0 otherwise */
+/*	the length counts the terminating newline, so it is one past the end
+	of the data when the data stops before that newline */
 static size_t
 is_empty(const uint8_t *data, size_t size)
 {
@@ -2810,7 +2812,7 @@ htmlblock_is_end(
 	if ((w = is_empty(data + i, size - i)) == 0 && i < size)
 		return 0;
 
-	return i + w;
+	return (i + w > size) ? size : i + w;
 }
 
 /* htmlblock_find_end • try to find HTML block ending tag */
@@ -2911,7 +2913,7 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 				j = is_empty(data + i, size - i);
 
 			if (j) {
-				work.size = i + j;
+				work.size = (i + j > size) ? size : i + j;
 
 				if (do_render && doc->ext_flags & HOEDOWN_EXT_META_BLOCK &&
 					meta == 2 && doc->meta) {
@@ -2948,7 +2950,7 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 				i++;
 				j = is_empty(data + i, size - i);
 				if (j) {
-					work.size = i + j;
+					work.size = (i + j > size) ? size : i + j;
 					if (do_render && doc->md.blockhtml)
 						doc->md.blockhtml(ob, &work, &doc->data);
 					return work.size;
@@ -2965,7 +2967,7 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 				}
 
 				if (j) {
-					work.size = i + j;
+					work.size = (i + j > size) ? size : i + j;
 					if (do_render && doc->md.blockhtml) {
 						doc->md.blockhtml(ob, &work, &doc->data);
 					}
