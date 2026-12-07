@@ -95,6 +95,12 @@ test-issues-67: test/issues_67.c $(ISSUE67_SRC)
 		-o ./test/issues_67.out test/issues_67.c $(ISSUE67_SRC)
 	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./test/issues_67.out
 
+test-htmlblock-window: test/htmlblock_window.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address,undefined \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/htmlblock_window.out test/htmlblock_window.c $(ISSUE67_SRC)
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./test/htmlblock_window.out
+
 # Housekeeping
 
 clean:
