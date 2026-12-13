@@ -525,6 +525,7 @@ rndr_list(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffe
 			hoedown_buffer *replace = hoedown_buffer_new(RADIO_NAME_THUNK_LEN);
 			hoedown_buffer_printf(replace, "%s%08x", RADIO_NAME_PREFIX, state->cur_list_id);
 			buffer_copy_with_replace(ob, content, RADIO_NAME_THUNK, replace);
+			hoedown_buffer_free(replace);
 		} else {
 			hoedown_buffer_put(ob, content->data, content->size);
 		}

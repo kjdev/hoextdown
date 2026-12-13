@@ -117,6 +117,12 @@ test-smartypants-bounds: test/smartypants_bounds.c $(SMARTYPANTS_SRC)
 		-o ./test/smartypants_bounds.out test/smartypants_bounds.c $(SMARTYPANTS_SRC)
 	ASAN_OPTIONS=halt_on_error=1 ./test/smartypants_bounds.out
 
+test-radio-list-leak: test/radio_list_leak.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/radio_list_leak.out test/radio_list_leak.c $(ISSUE67_SRC)
+	ASAN_OPTIONS=detect_leaks=1 ./test/radio_list_leak.out
+
 # Housekeeping
 
 clean:
