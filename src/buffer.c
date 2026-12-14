@@ -203,6 +203,10 @@ hoedown_buffer_prefix(const hoedown_buffer *buf, const char *prefix)
 			return buf->data[i] - prefix[i];
 	}
 
+	/* the buffer ended before the prefix did, so it does not start with it */
+	if (prefix[i] != 0)
+		return -1;
+
 	return 0;
 }
 

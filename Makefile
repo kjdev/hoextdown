@@ -123,6 +123,12 @@ test-radio-list-leak: test/radio_list_leak.c $(ISSUE67_SRC)
 		-o ./test/radio_list_leak.out test/radio_list_leak.c $(ISSUE67_SRC)
 	ASAN_OPTIONS=detect_leaks=1 ./test/radio_list_leak.out
 
+test-buffer-prefix: test/buffer_prefix.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/buffer_prefix.out test/buffer_prefix.c $(ISSUE67_SRC)
+	ASAN_OPTIONS=halt_on_error=1 ./test/buffer_prefix.out
+
 # Housekeeping
 
 clean:
