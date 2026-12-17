@@ -129,6 +129,12 @@ test-buffer-prefix: test/buffer_prefix.c $(ISSUE67_SRC)
 		-o ./test/buffer_prefix.out test/buffer_prefix.c $(ISSUE67_SRC)
 	ASAN_OPTIONS=halt_on_error=1 ./test/buffer_prefix.out
 
+test-link-ref-collision: test/link_ref_collision.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/link_ref_collision.out test/link_ref_collision.c $(ISSUE67_SRC)
+	ASAN_OPTIONS=halt_on_error=1 ./test/link_ref_collision.out
+
 # Housekeeping
 
 clean:
