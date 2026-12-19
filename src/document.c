@@ -30,6 +30,7 @@ const char *hoedown_find_html5_block_tag(const char *str, unsigned int len);
 struct link_ref {
 	unsigned int id;
 
+	hoedown_buffer *name;
 	hoedown_buffer *link;
 	hoedown_buffer *title;
 	hoedown_buffer *attr;
@@ -216,6 +217,23 @@ hash_link_ref(const uint8_t *link_ref, size_t length)
 	return hash;
 }
 
+/* ref_name_eq • compares a stored reference label with a looked-up one */
+static int
+ref_name_eq(const hoedown_buffer *name, const uint8_t *other, size_t length)
+{
+	size_t i;
+
+	if (!name || name->size != length)
+		return 0;
+
+	/* labels are matched case-insensitively, like hash_link_ref() */
+	for (i = 0; i < length; ++i)
+		if (tolower(name->data[i]) != tolower(other[i]))
+			return 0;
+
+	return 1;
+}
+
 static struct link_ref *
 add_link_ref(
 	struct link_ref **references,
@@ -224,6 +242,8 @@ add_link_ref(
 	struct link_ref *ref = hoedown_calloc(1, sizeof(struct link_ref));
 
 	ref->id = hash_link_ref(name, name_size);
+	ref->name = hoedown_buffer_new(name_size + 1);
+	hoedown_buffer_put(ref->name, name, name_size);
 	ref->next = references[ref->id % REF_TABLE_SIZE];
 
 	references[ref->id % REF_TABLE_SIZE] = ref;
@@ -239,7 +259,7 @@ find_link_ref(struct link_ref **references, uint8_t *name, size_t length)
 	ref = references[hash % REF_TABLE_SIZE];
 
 	while (ref != NULL) {
-		if (ref->id == hash)
+		if (ref->id == hash && ref_name_eq(ref->name, name, length))
 			return ref;
 
 		ref = ref->next;
@@ -259,6 +279,7 @@ free_link_refs(struct link_ref **references)
 
 		while (r) {
 			next = r->next;
+			hoedown_buffer_free(r->name);
 			hoedown_buffer_free(r->link);
 			hoedown_buffer_free(r->title);
 			hoedown_buffer_free(r->attr);
@@ -306,7 +327,8 @@ find_footnote_ref(struct footnote_list *list, uint8_t *name, size_t length)
 	item = list->head;
 
 	while (item != NULL) {
-		if (item->ref->id == hash)
+		if (item->ref->id == hash &&
+			ref_name_eq(item->ref->name, name, length))
 			return item->ref;
 		item = item->next;
 	}
