@@ -196,6 +196,32 @@ test_blocks(void)
 	html("# foo \\### {#id}\n", "<h1 id=\"id\">foo ###</h1>\n", HOEDOWN_EXT_SPECIAL_ATTRIBUTE, 0);
 }
 
+#define TABLE(attr, h1, h2, d1, d2) \
+	"<table" attr ">\n<thead>\n<tr>\n<th>" h1 "</th>\n<th>" h2 "</th>\n</tr>\n</thead>\n\n" \
+	"<tbody>\n<tr>\n<td>" d1 "</td>\n<td>" d2 "</td>\n</tr>\n</tbody>\n</table>\n"
+
+static void
+test_tables(void)
+{
+	const unsigned int multi = HOEDOWN_EXT_TABLES | HOEDOWN_EXT_MULTILINE_TABLES;
+	const unsigned int attr = HOEDOWN_EXT_TABLES | HOEDOWN_EXT_SPECIAL_ATTRIBUTE;
+
+	/* spaces at the end of a line */
+	html("| a | b |\n: c : d :   \n--- | ---\n| 1 | 2 |\n", TABLE("", "a\nc", "b\nd", "1", "2"), multi, 0);
+	html("| a | b |\n--- | ---\n| 1 | 2 |   \n: 3 : 4 :\n", TABLE("", "a", "b", "1\n3", "2\n4"), multi, 0);
+	html("| a | b |\n--- | ---\n| 1 | 2 |\n: 3 : 4 :   \n", TABLE("", "a", "b", "1\n3", "2\n4"), multi, 0);
+	/* indented tables */
+	html("  | a | b\n  | --- | ---\n  | 1 | 2\n", TABLE("", "a", "b", "1", "2"), HOEDOWN_EXT_TABLES, 0);
+	html("| a | b\n| --- | ---\n  | 1 | 2\n", TABLE("", "a", "b", "1", "2"), HOEDOWN_EXT_TABLES, 0);
+	/* this pipe follows an empty cell */
+	html("   | b\n---|---\n   | 2\n", TABLE("", "", "b", "", "2"), HOEDOWN_EXT_TABLES, 0);
+	/* the attribute isn't part of the cells */
+	html("a | b{.cls}\n--- | ---\n1 | 2\n", TABLE(" class=\"cls\"", "a", "b", "1", "2"), attr, 0);
+	html("a | b {#id x=\"a|b\"}\n--- | ---\n1 | 2\n", TABLE(" id=\"id\" x=\"a|b\"", "a", "b", "1", "2"), attr, 0);
+	html("a | b | {}\n--- | ---\n1 | 2\n", TABLE("", "a", "b", "1", "2"), attr, 0);
+	html("a | b | {.c}\n--- | ---\n1 | 2\n", TABLE(" class=\"c\"", "a", "b", "1", "2"), attr, 0);
+}
+
 int
 main(void)
 {
@@ -205,6 +231,7 @@ main(void)
 	test_attributes();
 	test_references();
 	test_blocks();
+	test_tables();
 
 	if (failures) {
 		printf("%d failed\n", failures);

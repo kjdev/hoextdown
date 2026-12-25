@@ -3041,6 +3041,28 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	return tag_end;
 }
 
+/* trim_line • returns the end of a line without its trailing spaces */
+static size_t
+trim_line(const uint8_t *data, size_t beg, size_t end)
+{
+	while (end > beg && data[end - 1] == ' ')
+		end--;
+	return end;
+}
+
+/* skip_leading_pipe • returns the position after the optional pipe that starts
+ * a table line, or beg if there is none */
+static size_t
+skip_leading_pipe(const uint8_t *data, size_t beg, size_t size, int allow_indent)
+{
+	size_t i = beg;
+
+	while (allow_indent && i < size && i < beg + 3 && data[i] == ' ')
+		i++;
+
+	return (i < size && data[i] == '|') ? i + 1 : beg;
+}
+
 /* Common function to parse table main rows and continued rows. */
 static size_t
 parse_table_cell_line(
@@ -3105,6 +3127,7 @@ parse_table_row(
 	size_t size,
 	size_t columns,
 	size_t rows,
+	int leading_pipe,
 	hoedown_table_flags *col_data,
 	hoedown_table_flags header_flag)
 {
@@ -3117,8 +3140,7 @@ parse_table_row(
 	row_work = newbuf(doc, BUFFER_SPAN);
 
 	/* skip optional first pipe */
-	if (i < size && data[i] == '|')
-		i++;
+	i = skip_leading_pipe(data, i, size, leading_pipe);
 
 	for (col = 0; col < columns && i < size; ++col) {
 		size_t pos, extra_rows_in_cell;
@@ -3196,10 +3218,11 @@ parse_table_header(
 	uint8_t *data,
 	size_t size,
 	size_t *columns,
-	hoedown_table_flags **column_data)
+	hoedown_table_flags **column_data,
+	int *leading_pipe)
 {
 	int pipes, rows;
-	size_t i = 0, col, header_end, under_end;
+	size_t i = 0, j, col, header_end, under_end;
 	hoedown_buffer *header_contents = 0;
 	size_t min_dashes = 3;
 
@@ -3208,40 +3231,39 @@ parse_table_header(
 		min_dashes = 1;
 	}
 
-	pipes = 0;
-	while (i < size && data[i] != '\n') {
-		if (!is_backslashed(data, i) && data[i] == '|') {
-			pipes++;
-		}
+	while (i < size && data[i] != '\n')
 		i++;
-	}
 
-	if (i == size || pipes == 0)
+	if (i == size)
 		return 0;
 
-	header_end = i;
+	header_end = trim_line(data, 0, i);
 
-	while (header_end > 0 && _isspace(data[header_end - 1]))
-		header_end--;
+	/* the attribute isn't part of the cells */
+	if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
+		header_end = parse_attributes(data, header_end, attr, NULL, "", 0, doc->attr_activation);
+		header_end = trim_line(data, 0, header_end);
+	}
 
-	if (data[0] == '|')
+	pipes = 0;
+	for (j = 0; j < header_end; j++) {
+		if (!is_backslashed(data, j) && data[j] == '|')
+			pipes++;
+	}
+
+	if (pipes == 0)
+		return 0;
+
+	/* An indented pipe can also follow an empty first cell. It only starts the
+	 * line if the header underline starts with a pipe as well. */
+	*leading_pipe = data[0] == '|' ||
+		skip_leading_pipe(data, i + 1, size, 1) != i + 1;
+
+	if (skip_leading_pipe(data, 0, header_end, *leading_pipe) != 0)
 		pipes--;
 
 	if (header_end && data[header_end - 1] == '|' && !is_backslashed(data, header_end - 1))
 		pipes--;
-
-	if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-		size_t n = parse_attributes(data, header_end, attr, NULL, "", 1, doc->attr_activation);
-		/* n == header_end when no attribute is found */
-		if (n != header_end) {
-			while (n > 0 && _isspace(data[n - 1]))
-				n--;
-			if (attr->size && n && data[n - 1] == '|' && !is_backslashed(data, n - 1))
-				pipes--;
-
-			header_end = n + 1;
-		}
-	}
 
 	if (pipes < 0)
 		return 0;
@@ -3264,8 +3286,10 @@ parse_table_header(
 	rows = 1;
 	if ((doc->ext_flags & HOEDOWN_EXT_MULTILINE_TABLES) != 0) {
 		while (i < size) {
-			size_t j = i + 1;
+			size_t line_end;
 			int colons = 0;
+
+			j = i + 1;
 
 			/* Require that the continuation line starts with a colon */
 			if (j >= size || data[j] != ':') break;
@@ -3285,7 +3309,8 @@ parse_table_header(
 			}
 
 			/* Allow a trailing colon to match the pipe counting behavior above */
-			if (!is_backslashed(data, j - 1) && data[j - 1] == ':')
+			line_end = trim_line(data, i + 1, j);
+			if (!is_backslashed(data, line_end - 1) && data[line_end - 1] == ':')
 				colons--;
 
 			if (colons != pipes) break;
@@ -3303,9 +3328,7 @@ parse_table_header(
 	}
 
 	/* Parse the header underline */
-	i++;
-	if (i < size && data[i] == '|')
-		i++;
+	i = skip_leading_pipe(data, i + 1, size, *leading_pipe);
 
 	under_end = i;
 	while (under_end < size && data[under_end] != '\n')
@@ -3355,6 +3378,7 @@ parse_table_header(
 		header_contents->size,
 		*columns,
 		rows,
+		*leading_pipe,
 		*column_data,
 		HOEDOWN_TABLE_HEADER
 	);
@@ -3380,17 +3404,18 @@ parse_table(
 	hoedown_buffer *attr_work = 0;
 
 	size_t columns;
+	int leading_pipe = 0;
 	hoedown_table_flags *col_data = NULL;
 
 	work = newbuf(doc, BUFFER_BLOCK);
 	header_work = newbuf(doc, BUFFER_SPAN);
 	body_work = newbuf(doc, BUFFER_BLOCK);
 	attr_work = newbuf(doc, BUFFER_ATTRIBUTE);
-	i = parse_table_header(header_work, attr_work, doc, data, size, &columns, &col_data);
+	i = parse_table_header(header_work, attr_work, doc, data, size, &columns, &col_data, &leading_pipe);
 	if (i > 0) {
 
 		while (i < size) {
-			size_t row_start;
+			size_t row_start, line_end;
 			size_t pipes = 0;
 			size_t rows = 1;
 
@@ -3407,11 +3432,12 @@ parse_table(
 			}
 
 			/* Don't count a leading pipe. */
-			if (data[row_start] == '|')
+			if (skip_leading_pipe(data, row_start, i, leading_pipe) != row_start)
 				pipes--;
 
 			/* Don't count a trailing pipe. */
-			if (data[i - 1] == '|' && !is_backslashed(data, i - 1))
+			line_end = trim_line(data, row_start, i);
+			if (data[line_end - 1] == '|' && !is_backslashed(data, line_end - 1))
 				pipes--;
 
 			/* If the multiline table extension is enabled, check the next
@@ -3436,7 +3462,8 @@ parse_table(
 					}
 
 					/* Don't count a trailing colon for comparison to pipes. */
-					if (!is_backslashed(data, j - 1) && data[j - 1] == ':')
+					line_end = trim_line(data, i + 1, j);
+					if (!is_backslashed(data, line_end - 1) && data[line_end - 1] == ':')
 						colons--;
 
 					/* Hoedown allows table rows where the number of cells is different
@@ -3457,6 +3484,7 @@ parse_table(
 				i - row_start,
 				columns,
 				rows,
+				leading_pipe,
 				col_data, 0
 			);
 
@@ -3472,8 +3500,7 @@ parse_table(
 					next_line_end++;
 
 				/* Skip leading pipe, if any. */
-				if (j < next_line_end && data[j] == '|')
-					j++;
+				j = skip_leading_pipe(data, j, next_line_end, leading_pipe);
 
 				/* Ensure that there are at least columns pipe/plus separated
 				   runs of dashes, each at least 3 long. The pipes may be
