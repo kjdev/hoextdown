@@ -641,7 +641,7 @@ parse_inline(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t si
 
 /* is_escaped • returns whether special char at data[loc] is escaped by '\\' */
 static int
-is_escaped(uint8_t *data, size_t loc)
+is_escaped(const uint8_t *data, size_t loc)
 {
 	size_t i = loc;
 	while (i >= 1 && data[i - 1] == '\\')
@@ -3907,9 +3907,36 @@ is_blank(uint8_t c)
 	return c == ' ' || c == '\t';
 }
 
+/* ref_attribute • finds the special attribute that ends a reference, returning
+ * the position of its '{' or 0. *beg and *end are set to the text inside it. */
+static size_t
+ref_attribute(const uint8_t *data, size_t *beg, size_t *end, uint8_t attr_activation)
+{
+	size_t i = *beg, last = *end - 1, start;
+
+	if (last <= i || data[last] != '}' || is_escaped(data, last))
+		return 0;
+
+	while (i < last && (data[i] != '{' || is_escaped(data, i)))
+		i++;
+	if (i == last)
+		return 0;
+
+	start = i + 1;
+	if (attr_activation) {
+		if (start == last || data[start] != attr_activation)
+			return 0;
+		start++;
+	}
+
+	*beg = start;
+	*end = last;
+	return i;
+}
+
 /* is_ref • returns whether a line is a reference or not */
 static int
-is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs, int special_attribute)
+is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs, int special_attribute, uint8_t attr_activation)
 {
 /*	int n; */
 	size_t i = 0, eol;
@@ -3966,12 +3993,11 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 
 	/* special attribute without a title, up to the end of the line */
 	if (special_attribute && i < end && data[i] == '{') {
-		attr_offset = i + 1;
+		attr_offset = i;
 		while (i < end && data[i] != '\n' && data[i] != '\r') i++;
 		attr_end = i;
 		while (is_blank(data[attr_end - 1])) attr_end--;
-		attr_end--;
-		if (data[attr_end] != '}')
+		if (!ref_attribute(data, &attr_offset, &attr_end, attr_activation))
 			return 0;
 	}
 
@@ -4019,18 +4045,13 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 			}
 
 			/* looking for attribute */
-			if (data[eol-1] == '}' && (d != ')' || special_attribute) &&
-				memchr(&data[attr_offset], '{', eol - attr_offset)) {
-				while (attr_offset < eol && data[attr_offset] != '{') {
-					++attr_offset;
-				}
+			attr_end = eol;
+			if ((d != ')' || special_attribute) &&
+				(title_end = ref_attribute(data, &attr_offset, &attr_end, attr_activation)) != 0) {
 				/* the title can contain its delimiter */
-				title_end = attr_offset - 1;
 				while (data[title_end] != d) {
 					title_end--;
 				}
-				++attr_offset;
-				attr_end = eol - 1;
 			} else {
 				if (data[eol-1] == d) {
 					title_end = eol - 1;
@@ -4288,7 +4309,7 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 			}
 			beg = end;
 		} else if (is_ref(data, beg, size, &end, doc->refs,
-				(doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) != 0)) {
+				(doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) != 0, doc->attr_activation)) {
 			if (doc->md.ref) {
 				hoedown_buffer original = { NULL, 0, 0, 0, NULL, NULL, NULL };
 				original.data = (uint8_t*) (data + beg);

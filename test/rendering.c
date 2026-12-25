@@ -222,6 +222,17 @@ test_references(void)
 	html("[a]: /url {#id .c}  \n\n[a]\n", "<p><a href=\"/url\" id=\"id\" class=\"c\">a</a></p>\n", ext, 0);
 	html("[a]: /url {#id} x\n", "<p>[a]: /url {#id} x</p>\n", ext, 0);
 	html("[a]: /url {#id}\n", "<p>[a]: /url {#id}</p>\n", 0, 0);
+	/* escaped braces */
+	html("[a]: /url {#id\\}\n", "<p>[a]: /url {#id}</p>\n", ext, 0);
+	html("[a]: /url (t) {#id\\}\n", "<p>[a]: /url (t) {#id}</p>\n", ext, 0);
+	html("[a]: /url (t) \\{#id}\n", "<p>[a]: /url (t) {#id}</p>\n", ext, 0);
+	/* the activation character is required, and not part of the attribute */
+	render(hoedown_html_renderer_new(0, 0), "[a]: /url {:#id}\n\n[a]\n",
+		"<p><a href=\"/url\" id=\"id\">a</a></p>\n", NULL, ext, ':');
+	render(hoedown_html_renderer_new(0, 0), "[a]: /url \"t\" {:#id}\n\n[a]\n",
+		"<p><a href=\"/url\" title=\"t\" id=\"id\">a</a></p>\n", NULL, ext, ':');
+	render(hoedown_html_renderer_new(0, 0), "[a]: /url {#id}\n",
+		"<p>[a]: /url {#id}</p>\n", NULL, ext, ':');
 	/* spaces at the end of the line */
 	html("[a]: /url \"t\"   \n\n[a]\n", "<p><a href=\"/url\" title=\"t\">a</a></p>\n", 0, 0);
 	html("[a]: /url \"t\" {#id}   \n\n[a]\n", "<p><a href=\"/url\" title=\"t\" id=\"id\">a</a></p>\n", ext, 0);
