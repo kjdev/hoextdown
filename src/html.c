@@ -265,11 +265,14 @@ rndr_blockcode(hoedown_buffer *ob, const hoedown_buffer *text, const hoedown_buf
 	if (lang) {
 		hoedown_html_renderer_state *state = data->opaque;
 		if ((state->flags & HOEDOWN_HTML_FENCED_CODE_SCRIPT) &&
-		    lang->size > 7 && memcmp(lang->data, "script@", 7) == 0 && text) {
+		    lang->size > 7 && memcmp(lang->data, "script@", 7) == 0) {
 			HOEDOWN_BUFPUTSL(ob, "<script type=\"");
 			escape_html(ob, lang->data + 7, lang->size - 7);
-			HOEDOWN_BUFPUTSL(ob, "\">\n");
-			hoedown_buffer_put(ob, text->data, text->size);
+			hoedown_buffer_putc(ob, '"');
+			if (attr && attr->size)
+				rndr_attributes(ob, attr->data, attr->size, NULL, data);
+			HOEDOWN_BUFPUTSL(ob, ">\n");
+			if (text) hoedown_buffer_put(ob, text->data, text->size);
 			HOEDOWN_BUFPUTSL(ob, "</script>\n");
 			return;
 		}
@@ -679,6 +682,14 @@ rndr_listitem(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_b
 	}
 }
 
+/* ends_with_linebreak • whether the last thing written is a <br> tag */
+static int
+ends_with_linebreak(const hoedown_buffer *ob)
+{
+	return (ob->size >= 4 && memcmp(ob->data + ob->size - 4, "<br>", 4) == 0) ||
+		(ob->size >= 5 && memcmp(ob->data + ob->size - 5, "<br/>", 5) == 0);
+}
+
 static void
 rndr_paragraph(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffer *attr, const hoedown_renderer_data *data)
 {
@@ -705,10 +716,14 @@ rndr_paragraph(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 
 	if (state->flags & HOEDOWN_HTML_HARD_WRAP) {
 		size_t org;
+		int in_tag = 0;
 		while (i < content->size) {
 			org = i;
-			while (i < content->size && content->data[i] != '\n')
+			while (i < content->size && content->data[i] != '\n') {
+				if (content->data[i] == '<') in_tag = 1;
+				else if (content->data[i] == '>') in_tag = 0;
 				i++;
+			}
 
 			if (i > org)
 				hoedown_buffer_put(ob, content->data + org, i - org);
@@ -720,7 +735,12 @@ rndr_paragraph(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 			if (i >= content->size - 1)
 				break;
 
-			rndr_linebreak(ob, data);
+			/* the newline may belong to an attribute value, or to a line
+			 * break that has already been rendered */
+			if (in_tag || ends_with_linebreak(ob))
+				hoedown_buffer_putc(ob, '\n');
+			else
+				rndr_linebreak(ob, data);
 			i++;
 		}
 	} else if (state->flags & HOEDOWN_HTML_LINE_CONTINUE) {

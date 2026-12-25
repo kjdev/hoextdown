@@ -85,6 +85,13 @@ toc(const char *input, const char *expected)
 }
 
 static void
+meta(const char *input, const char *expected, const char *expected_meta)
+{
+	render(hoedown_html_renderer_new(0, 0), input, expected, expected_meta,
+		HOEDOWN_EXT_META_BLOCK, 0);
+}
+
+static void
 smartypants(const char *input, const char *expected)
 {
 	size_t size = strlen(input);
@@ -270,9 +277,42 @@ test_blocks(void)
 	html("# foo ##\n", "<h1>foo</h1>\n", 0, 0);
 	html("# foo \\###\n", "<h1>foo ###</h1>\n", 0, 0);
 	html("# foo \\### {#id}\n", "<h1 id=\"id\">foo ###</h1>\n", HOEDOWN_EXT_SPECIAL_ATTRIBUTE, 0);
+	html("# {.a} text\n", "<h1>{.a} text</h1>\n", HOEDOWN_EXT_SPECIAL_ATTRIBUTE, 0);
+	html("# {.a}\n", "<p># {.a}</p>\n", HOEDOWN_EXT_SPECIAL_ATTRIBUTE, 0);
+	/* only hr is a self-closing block */
+	html("<hri>\n\n<hr/>\n", "<p><hri></p>\n\n<hr/>\n", 0, 0);
+	html("``` script@a {#id}\nb\n```\n", "<script type=\"a\" id=\"id\">\nb\n</script>\n",
+		HOEDOWN_EXT_FENCED_CODE | HOEDOWN_EXT_SPECIAL_ATTRIBUTE, HOEDOWN_HTML_FENCED_CODE_SCRIPT);
 	html("Term\n: Def\n\n- item\n",
 		"<dl>\n<dt>Term</dt>\n<dd>Def</dd>\n</dl>\n\n<ul>\n<li>item</li>\n</ul>\n",
 		HOEDOWN_EXT_DEFINITION_LISTS, 0);
+	html("``` script@text/x\n```\n", "<script type=\"text/x\">\n</script>\n",
+		HOEDOWN_EXT_FENCED_CODE, HOEDOWN_HTML_FENCED_CODE_SCRIPT);
+	html("<!--c-->\r\n\r\ntext\r\n", "<p>&lt;!--c--&gt;</p>\n\n<p>text</p>\n", 0, HOEDOWN_HTML_ESCAPE);
+}
+
+static void
+test_hard_wrap(void)
+{
+	html("c\nd\n", "<p>c<br>\nd</p>\n", 0, HOEDOWN_HTML_HARD_WRAP);
+	html("a  \nb\n", "<p>a<br>\nb</p>\n", 0, HOEDOWN_HTML_HARD_WRAP);
+	html("a  \nb\n", "<p>a<br/>\nb</p>\n", 0, HOEDOWN_HTML_HARD_WRAP | HOEDOWN_HTML_USE_XHTML);
+	html("[a](/u 'x\ny')\nb\n", "<p><a href=\"/u\" title=\"x\ny\">a</a><br>\nb</p>\n",
+		0, HOEDOWN_HTML_HARD_WRAP);
+}
+
+static void
+test_meta_block(void)
+{
+	meta("<!--*\nabc\n*-->\nbody\n", "<p>body</p>\n", "abc\n");
+	meta("<!--* abc *-->\nbody\n", "<p>body</p>\n", " abc\n");
+	meta("<!--*\nabc\n*-->  \nbody\n", "<p>body</p>\n", "abc\n");
+	meta("<!--*\r\nabc\r\n*-->\r\nbody\r\n", "<p>body</p>\n", "abc\n");
+	meta("<!--*-->\nbody\n", "<p>body</p>\n", "");
+	meta("<!-- a -->\nbody\n", "<!-- a -->\n\n<p>body</p>\n", "");
+	/* the block isn't HTML output */
+	render(hoedown_html_renderer_new(HOEDOWN_HTML_ESCAPE, 0), "<!--*\nabc\n*-->\nbody\n",
+		"<p>body</p>\n", "abc\n", HOEDOWN_EXT_META_BLOCK, 0);
 }
 
 static void
@@ -332,6 +372,58 @@ test_tables(void)
 	html("a | b | {.c}\n--- | ---\n1 | 2\n", TABLE(" class=\"c\"", "a", "b", "1", "2"), attr, 0);
 }
 
+static hoedown_document *context_document;
+
+static void
+hrule_char(hoedown_buffer *ob, const hoedown_renderer_data *data)
+{
+	(void)data;
+	hoedown_buffer_putc(ob, hoedown_document_hrule_char(context_document));
+}
+
+static void
+header_type(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffer *attr, int level, const hoedown_renderer_data *data)
+{
+	(void)content; (void)attr; (void)level; (void)data;
+	hoedown_buffer_putc(ob, hoedown_document_header_type(context_document) == HOEDOWN_HEADER_ATX ? 'A' : '?');
+}
+
+static void
+item_char(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffer *attr, hoedown_list_flags *flags, const hoedown_renderer_data *data)
+{
+	uint8_t c = hoedown_document_ul_item_char(context_document);
+	(void)content; (void)attr; (void)flags; (void)data;
+	hoedown_buffer_putc(ob, c ? c : '0');
+}
+
+static void
+list_content(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffer *attr, hoedown_list_flags flags, const hoedown_renderer_data *data)
+{
+	(void)attr; (void)flags; (void)data;
+	hoedown_buffer_put(ob, content->data, content->size);
+}
+
+static void
+test_context(void)
+{
+	const char *input = "* * *   \n\n  - - -\n\n___\n\n## ##\n\n# a\n\n1. a\n\ntext\n\n+ a\n";
+	hoedown_renderer *renderer = hoedown_html_renderer_new(0, 0);
+	hoedown_buffer *ob = hoedown_buffer_new(64);
+
+	renderer->hrule = hrule_char;
+	renderer->header = header_type;
+	renderer->listitem = item_char;
+	renderer->list = list_content;
+	renderer->paragraph = NULL;
+	context_document = hoedown_document_new(renderer, 0, 16, 0, NULL, NULL);
+	hoedown_document_render(context_document, ob, (const uint8_t *)input, strlen(input));
+	check(input, ob, "*-_AA0+");
+
+	hoedown_document_free(context_document);
+	hoedown_buffer_free(ob);
+	hoedown_html_renderer_free(renderer);
+}
+
 int
 main(void)
 {
@@ -343,9 +435,12 @@ main(void)
 	test_footnotes();
 	test_spans();
 	test_blocks();
+	test_hard_wrap();
+	test_meta_block();
 	test_smartypants();
 	test_lists();
 	test_tables();
+	test_context();
 
 	if (failures) {
 		printf("%d failed\n", failures);

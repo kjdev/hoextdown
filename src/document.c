@@ -1955,8 +1955,11 @@ is_atxheader(hoedown_document *doc, uint8_t *data, size_t size)
 			if (begin > 0 && !is_empty_all(data + level, begin)) {
 				return 1;
 			}
-			/* check for special attributes after the # */
-			return !parse_inline_attributes(data + level + begin, len - begin, NULL, doc->attr_activation);
+			/* check for special attributes after the #, with nothing behind them */
+			begin += level;
+			len += level;
+			level = parse_inline_attributes(data + begin, len - begin, NULL, doc->attr_activation);
+			return !level || !is_empty_all(data + begin + level, len - begin - level);
 		}
 	}
 
@@ -2441,7 +2444,7 @@ parse_listitem(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t 
 	hoedown_buffer *attr = 0;
 	size_t beg = 0, end, pre, sublist = 0, orgpre = 0, i, len, fence_pre = 0;
 	int in_empty = 0, has_inside_empty = 0, in_fence = 0;
-	uint8_t ul_item_char = '*';
+	uint8_t ul_item_char = 0;
 	hoedown_buffer *ol_numeral = NULL;
 
 	/* keeping track of the first indentation prefix */
@@ -2802,8 +2805,10 @@ parse_atxheader(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 
 		popbuf(doc, BUFFER_SPAN);
 		popbuf(doc, BUFFER_ATTRIBUTE);
-	} else {
+	} else if (doc->md.header) {
+		doc->header_type = HOEDOWN_HEADER_ATX;
 		doc->md.header(ob, NULL, NULL, (int)level, &doc->data);
+		doc->header_type = HOEDOWN_HEADER_NONE;
 	}
 
 	return skip;
@@ -2927,6 +2932,45 @@ htmlblock_find_end_strict(
 	return i;
 }
 
+/* parse_metablock • extracts the text of a <!--*..*--> block to the meta buffer */
+static size_t
+parse_metablock(hoedown_document *doc, uint8_t *data, size_t size)
+{
+	size_t i = 7, j, org, end;
+
+	if (size < 8 || memcmp(data, "<!--*", 5) != 0)
+		return 0;
+
+	while (i < size && !(data[i - 2] == '-' && data[i - 1] == '-' && data[i] == '>'))
+		i++;
+
+	if (i >= size || data[i - 3] != '*')
+		return 0;
+
+	end = i - 3;
+	i++;
+
+	if (i >= size || (j = is_empty(data + i, size - i)) == 0)
+		return 0;
+
+	/* drop what separates the markers from the text */
+	while (end > 5 && data[end - 1] == ' ')
+		end--;
+	while (end > 5 && data[end - 1] == '\n')
+		end--;
+
+	org = 5;
+	while (org < end && data[org] == '\n')
+		org++;
+
+	if (org < end) {
+		hoedown_buffer_put(doc->meta, data + org, end - org);
+		hoedown_buffer_putc(doc->meta, '\n');
+	}
+
+	return (i + j > size) ? size : i + j;
+}
+
 /* parse_htmlblock • parsing of inline HTML block */
 static size_t
 parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t size, int do_render)
@@ -2934,7 +2978,6 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	hoedown_buffer work = { NULL, 0, 0, 0, NULL, NULL, NULL };
 	size_t i, j = 0, tag_len, tag_end;
 	const char *curtag = NULL;
-	int meta = 0;
 
 	work.data = data;
 
@@ -2960,16 +3003,8 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 		if (size > 5 && data[1] == '!' && data[2] == '-' && data[3] == '-') {
 			i = 5;
 
-			if (data[4] == '*') {
-				meta++;
-			}
-
 			while (i < size && !(data[i - 2] == '-' && data[i - 1] == '-' && data[i] == '>'))
 				i++;
-
-			if (data[i - 3] == '*') {
-				meta++;
-			}
 
 			i++;
 
@@ -2979,25 +3014,7 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 			if (j) {
 				work.size = (i + j > size) ? size : i + j;
 
-				if (do_render && doc->ext_flags & HOEDOWN_EXT_META_BLOCK &&
-					meta == 2 && doc->meta) {
-					size_t org, sz;
-
-					sz = work.size - 5;
-					while (sz > 0 && work.data[sz - 1] == '\n') {
-						sz--;
-					}
-
-					org = 5;
-					while (org < sz && work.data[org] == '\n') {
-						org++;
-					}
-
-					if (org < sz) {
-						hoedown_buffer_put(doc->meta, work.data + org, sz - org);
-						hoedown_buffer_putc(doc->meta, '\n');
-					}
-				} else if (do_render && doc->md.blockhtml) {
+				if (do_render && doc->md.blockhtml) {
 					doc->md.blockhtml(ob, &work, &doc->data);
 				}
 				return work.size;
@@ -3005,7 +3022,8 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 		}
 
 		/* HR, which is the only self-closing block tag considered */
-		if (size > 4 && (data[1] == 'h' || data[1] == 'H') && (data[2] == 'r' || data[2] == 'R')) {
+		if (size > 4 && (data[1] == 'h' || data[1] == 'H') && (data[2] == 'r' || data[2] == 'R') &&
+			(data[3] == '>' || data[3] == '/' || _isspace(data[3]))) {
 			i = 3;
 			while (i < size && data[i] != '>')
 				i++;
@@ -3661,6 +3679,10 @@ parse_block(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t siz
 				(i = parse_userblock(ob, doc, txt_data, end)) != 0)
 			beg += i;
 
+		else if ((doc->ext_flags & HOEDOWN_EXT_META_BLOCK) && doc->meta &&
+				(i = parse_metablock(doc, txt_data, end)) != 0)
+			beg += i;
+
 		else if (data[beg] == '<' && doc->md.blockhtml &&
 				(i = parse_htmlblock(ob, doc, txt_data, end, 1)) != 0)
 			beg += i;
@@ -3669,11 +3691,17 @@ parse_block(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t siz
 			beg += i;
 
 		else if (is_hrule(txt_data, end)) {
+			uint8_t hrule_char;
+
+			while (data[beg] == ' ')
+				beg++;
+			hrule_char = data[beg];
+
 			while (beg < size && data[beg] != '\n')
 				beg++;
 
 			if (doc->md.hrule) {
-				doc->hrule_char = data[beg - 1];
+				doc->hrule_char = hrule_char;
 				doc->md.hrule(ob, &doc->data);
 				doc->hrule_char = 0;
 			}
@@ -3863,7 +3891,7 @@ is_html_comment(const uint8_t *data, size_t beg, size_t end, size_t *last)
 
 	if (beg + i < end && (data[beg + i] == '\n' || data[beg + i] == '\r')) {
 		i++;
-		if (beg + i < end && data[beg + i] == '\r' && data[beg + i - 1] == '\n') i++;
+		if (beg + i < end && data[beg + i] == '\n' && data[beg + i - 1] == '\r') i++;
 	}
 
 	if (last)
@@ -4249,6 +4277,10 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 			while (i < (end - beg) && beg + i < size) {
 				if (data[beg + i] == '\t' && (data[beg + i] & 0xc0) != 0x80) {
 					hoedown_buffer_put(text, (uint8_t*)"    ", 4);
+				} else if (data[beg + i] == '\r') {
+					/* add one \n per newline */
+					if (beg + i + 1 >= size || data[beg + i + 1] != '\n')
+						hoedown_buffer_putc(text, '\n');
 				} else {
 					hoedown_buffer_putc(text, data[beg + i]);
 				}
