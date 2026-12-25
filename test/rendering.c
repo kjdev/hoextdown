@@ -194,6 +194,26 @@ test_blocks(void)
 	html("# foo ##\n", "<h1>foo</h1>\n", 0, 0);
 	html("# foo \\###\n", "<h1>foo ###</h1>\n", 0, 0);
 	html("# foo \\### {#id}\n", "<h1 id=\"id\">foo ###</h1>\n", HOEDOWN_EXT_SPECIAL_ATTRIBUTE, 0);
+	html("Term\n: Def\n\n- item\n",
+		"<dl>\n<dt>Term</dt>\n<dd>Def</dd>\n</dl>\n\n<ul>\n<li>item</li>\n</ul>\n",
+		HOEDOWN_EXT_DEFINITION_LISTS, 0);
+}
+
+static void
+test_lists(void)
+{
+	const unsigned int both = HOEDOWN_HTML_USE_TASK_LIST | HOEDOWN_HTML_USE_RADIO_LIST;
+
+	html("* ( ) a\n\n* [x] b\n",
+		"<ul>\n<li><p><input type=\"radio\" name=\"radio-list-00000001\"> a</p></li>\n"
+		"<li><p><input checked=\"\" type=\"checkbox\"> b</p></li>\n</ul>\n", 0, both);
+	html("* [ ] A{@paragraph .p}\n\n  B\n",
+		"<ul>\n<li><p class=\"p\"><input type=\"checkbox\"> A</p>\n\n<p>B</p></li>\n</ul>\n",
+		HOEDOWN_EXT_SPECIAL_ATTRIBUTE, HOEDOWN_HTML_USE_TASK_LIST);
+	/* text that looks like the placeholder of the group name */
+	html("* ( ) radio-list-00000000\n",
+		"<ul>\n<li><input type=\"radio\" name=\"radio-list-00000001\"> radio-list-00000000</li>\n</ul>\n",
+		0, HOEDOWN_HTML_USE_RADIO_LIST);
 }
 
 #define TABLE(attr, h1, h2, d1, d2) \
@@ -231,6 +251,7 @@ main(void)
 	test_attributes();
 	test_references();
 	test_blocks();
+	test_lists();
 	test_tables();
 
 	if (failures) {

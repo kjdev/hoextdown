@@ -2425,18 +2425,19 @@ parse_listitem(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t 
 	while (orgpre < 3 && orgpre < size && data[orgpre] == ' ')
 		orgpre++;
 
-	beg = prefix_uli(data, size);
-	if (beg) ul_item_char = data[beg - 2];
-	if (!beg) {
-		beg = prefix_oli(data, size);
-		if (beg) {
-			ol_numeral = hoedown_buffer_new(1024);
-			/* -2 to eliminate the trailing ". " */
-			hoedown_buffer_put(ol_numeral, data, beg - 2);
-		}
-		if (*flags & HOEDOWN_LIST_DEFINITION) {
-			beg = prefix_dt(data, size);
-			if (beg) ul_item_char = data[beg - 2];
+	if (*flags & HOEDOWN_LIST_DEFINITION) {
+		beg = prefix_dt(data, size);
+		if (beg) ul_item_char = data[beg - 2];
+	} else {
+		beg = prefix_uli(data, size);
+		if (beg) ul_item_char = data[beg - 2];
+		if (!beg) {
+			beg = prefix_oli(data, size);
+			if (beg) {
+				ol_numeral = hoedown_buffer_new(1024);
+				/* -2 to eliminate the trailing ". " */
+				hoedown_buffer_put(ol_numeral, data, beg - 2);
+			}
 		}
 	}
 
@@ -2533,7 +2534,7 @@ parse_listitem(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t 
 			if (pre <= orgpre) {
 				/* if the following item has different list type, we end this list */
 				if (in_empty && (
-					((*flags & HOEDOWN_LIST_ORDERED) && has_next_uli) ||
+					((*flags & (HOEDOWN_LIST_ORDERED | HOEDOWN_LIST_DEFINITION)) && has_next_uli) ||
 					(!(*flags & HOEDOWN_LIST_ORDERED) && has_next_oli))) {
 					*flags |= HOEDOWN_LI_END;
 					has_inside_empty = 0;

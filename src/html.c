@@ -17,8 +17,10 @@
 #define USE_RADIO_LIST(opt) (opt->flags & HOEDOWN_HTML_USE_RADIO_LIST)
 
 #define RADIO_NAME_PREFIX "radio-list-"
-#define RADIO_NAME_THUNK RADIO_NAME_PREFIX "00000000"
-#define RADIO_NAME_THUNK_LEN (sizeof(RADIO_NAME_THUNK) - 1)
+/* The quotes are escaped in text, so this only matches generated inputs. */
+#define RADIO_INPUT_PREFIX "type=\"radio\" name=\"" RADIO_NAME_PREFIX
+#define RADIO_INPUT_THUNK RADIO_INPUT_PREFIX "00000000\""
+#define RADIO_INPUT_THUNK_LEN (sizeof(RADIO_INPUT_THUNK) - 1)
 
 hoedown_html_tag
 hoedown_html_is_tag(const uint8_t *data, size_t size, const char *tagname)
@@ -572,9 +574,9 @@ rndr_list(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffe
 		if (flags & HOEDOWN_LI_RADIO) {
 			// Rewrite the content to fill in any list ids
 			state->cur_list_id++;
-			hoedown_buffer *replace = hoedown_buffer_new(RADIO_NAME_THUNK_LEN);
-			hoedown_buffer_printf(replace, "%s%08x", RADIO_NAME_PREFIX, state->cur_list_id);
-			buffer_copy_with_replace(ob, content, RADIO_NAME_THUNK, replace);
+			hoedown_buffer *replace = hoedown_buffer_new(RADIO_INPUT_THUNK_LEN);
+			hoedown_buffer_printf(replace, "%s%08x\"", RADIO_INPUT_PREFIX, state->cur_list_id);
+			buffer_copy_with_replace(ob, content, RADIO_INPUT_THUNK, replace);
 			hoedown_buffer_free(replace);
 		} else {
 			hoedown_buffer_put(ob, content->data, content->size);
@@ -615,13 +617,19 @@ rndr_listitem(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_b
 		}
 		hoedown_buffer_putc(ob, '>');
 
+		/* Block list items are wrapped in <p> tags, which can have attributes.
+		 * Output the opening tag now, then check for a task or radio list. */
+		if ((USE_TASK_LIST(state) || USE_RADIO_LIST(state)) && is_li_tag &&
+			(*flags & HOEDOWN_LI_BLOCK) &&
+			hoedown_html_is_tag(content->data, size, "p") == HOEDOWN_HTML_TAG_OPEN) {
+			while (prefix < size && content->data[prefix] != '>')
+				prefix++;
+			if (prefix < size)
+				prefix++;
+			hoedown_buffer_put(ob, content->data, prefix);
+		}
+
 		if (USE_TASK_LIST(state) && is_li_tag && size >= 3) {
-			/* Block list items are wrapped in <p> tags. Output the opening tag now,
-			 * then check for a task list. */
-			if (*flags & HOEDOWN_LI_BLOCK) {
-				prefix = 3;
-				hoedown_buffer_put(ob, content->data, prefix);
-			}
 			if (size >= prefix + 3) {
 				if (strncmp((char *)content->data + prefix, "[ ]", 3) == 0) {
 					HOEDOWN_BUFPUTSL(ob, "<input type=\"checkbox\"");
@@ -637,18 +645,14 @@ rndr_listitem(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_b
 			}
 		}
 		if (USE_RADIO_LIST(state) && is_li_tag && size >= 3) {
-			if (*flags & HOEDOWN_LI_BLOCK) {
-				prefix = 3;
-				hoedown_buffer_put(ob, content->data, prefix);
-			}
 			if (size >= prefix + 3) {
 				if (strncmp((char *)content->data + prefix, "( )", 3) == 0) {
-					HOEDOWN_BUFPUTSL(ob, "<input type=\"radio\" name=\"" RADIO_NAME_THUNK "\"");
+					HOEDOWN_BUFPUTSL(ob, "<input " RADIO_INPUT_THUNK);
 					hoedown_buffer_puts(ob, USE_XHTML(state) ? "/>" : ">");
 					prefix += 3;
 					*flags |= HOEDOWN_LI_RADIO;
 				} else if (strncasecmp((char *)content->data + prefix, "(x)", 3) == 0) {
-					HOEDOWN_BUFPUTSL(ob, "<input checked=\"\" type=\"radio\" name=\"" RADIO_NAME_THUNK "\"");
+					HOEDOWN_BUFPUTSL(ob, "<input checked=\"\" " RADIO_INPUT_THUNK);
 					hoedown_buffer_puts(ob, USE_XHTML(state) ? "/>" : ">");
 					prefix += 3;
 					*flags |= HOEDOWN_LI_RADIO;
