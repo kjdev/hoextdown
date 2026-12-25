@@ -135,6 +135,12 @@ test-link-ref-collision: test/link_ref_collision.c $(ISSUE67_SRC)
 		-o ./test/link_ref_collision.out test/link_ref_collision.c $(ISSUE67_SRC)
 	ASAN_OPTIONS=halt_on_error=1 ./test/link_ref_collision.out
 
+test-rendering: test/rendering.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address,undefined \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/rendering.out test/rendering.c $(ISSUE67_SRC)
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./test/rendering.out
+
 # Housekeeping
 
 clean:
