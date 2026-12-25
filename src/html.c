@@ -735,6 +735,13 @@ rndr_paragraph(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 			while (i < content->size && content->data[i] != '\n') {
 				if (content->data[i] == '<') in_tag = 1;
 				else if (content->data[i] == '>') in_tag = 0;
+				else if (in_tag && content->data[i - 1] == '=' &&
+					(content->data[i] == '"' || content->data[i] == '\'')) {
+					/* a quoted attribute value may contain '>' */
+					const uint8_t *quote = memchr(content->data + i + 1, content->data[i], content->size - i - 1);
+					if (quote)
+						i = quote - content->data;
+				}
 				i++;
 			}
 

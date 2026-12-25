@@ -334,6 +334,7 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 	  "pre", "code", "var", "samp", "kbd", "math", "script", "style"
 	};
 	static const size_t skip_tags_count = 8;
+	static const size_t raw_tags = 6;	/* index of script and style */
 
 	size_t tag, i = 0;
 
@@ -368,7 +369,12 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 			if (hoedown_html_is_tag(text + i, size - i, skip_tags[tag]) == HOEDOWN_HTML_TAG_CLOSE)
 				break;
 
-			i++;
+			/* Skip nested tags, whose attributes can contain anything. Scripts
+			 * and styles don't have any. */
+			if (tag < raw_tags && i + 1 < size && isalpha(text[i + 1]))
+				i += tag_end(text + i, size - i);
+			else
+				i++;
 		}
 
 		while (i < size && text[i] != '>')

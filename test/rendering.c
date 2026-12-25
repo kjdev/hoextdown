@@ -327,6 +327,7 @@ test_hard_wrap(void)
 	html("c\nd\n", "<p>c<br>\nd</p>\n", 0, HOEDOWN_HTML_HARD_WRAP);
 	html("a  \nb\n", "<p>a<br>\nb</p>\n", 0, HOEDOWN_HTML_HARD_WRAP);
 	html("a  \nb\n", "<p>a<br/>\nb</p>\n", 0, HOEDOWN_HTML_HARD_WRAP | HOEDOWN_HTML_USE_XHTML);
+	html("<a title=\"x > y\nz\">b\nc</a>\n", "<p><a title=\"x > y\nz\">b<br>\nc</a></p>\n", 0, HOEDOWN_HTML_HARD_WRAP);
 	html("[a](/u 'x\ny')\nb\n", "<p><a href=\"/u\" title=\"x\ny\">a</a><br>\nb</p>\n",
 		0, HOEDOWN_HTML_HARD_WRAP);
 }
@@ -355,6 +356,9 @@ test_smartypants(void)
 	smartypants("<!--(c)-->", "<!--(c)-->");
 	smartypants("<!--(c)", "<!--(c)");
 	smartypants("<CODE>\"a\"</CODE>", "<CODE>\"a\"</CODE>");
+	smartypants("<code><b title=\"</CODE>\">(c)</b></code>(c)", "<code><b title=\"</CODE>\">(c)</b></code>&copy;");
+	smartypants("<code>a < b=\"</code>(c)\"", "<code>a < b=\"</code>&copy;&ldquo;");
+	smartypants("<script>a<b=\"</script>(c)\"", "<script>a<b=\"</script>&copy;&ldquo;");
 	smartypants("<b title=\"a>b(c)\">(c)</b>", "<b title=\"a>b(c)\">&copy;</b>");
 	smartypants("<b title=\"a>(c)", "<b title=\"a>&copy;");
 }
