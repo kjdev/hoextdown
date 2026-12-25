@@ -3118,7 +3118,8 @@ parse_table_cell_line(
 
 	pos = offset;
 
-	while (pos < size && _isspace(data[pos])) pos++;
+	/* an empty cell can end the line */
+	while (pos < size && data[pos] == ' ') pos++;
 
 	cell_start = pos;
 
@@ -3457,7 +3458,7 @@ parse_table(
 	if (i > 0) {
 
 		while (i < size) {
-			size_t row_start, line_end;
+			size_t row_start, line_end, first_cell;
 			size_t pipes = 0;
 			size_t rows = 1;
 
@@ -3474,12 +3475,13 @@ parse_table(
 			}
 
 			/* Don't count a leading pipe. */
-			if (skip_leading_pipe(data, row_start, i, leading_pipe) != row_start)
+			first_cell = skip_leading_pipe(data, row_start, i, leading_pipe);
+			if (first_cell != row_start)
 				pipes--;
 
-			/* Don't count a trailing pipe. */
+			/* Don't count a trailing pipe, unless it is also the leading one. */
 			line_end = trim_line(data, row_start, i);
-			if (data[line_end - 1] == '|' && !is_backslashed(data, line_end - 1))
+			if (line_end > first_cell && data[line_end - 1] == '|' && !is_backslashed(data, line_end - 1))
 				pipes--;
 
 			/* If the multiline table extension is enabled, check the next

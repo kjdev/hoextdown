@@ -395,6 +395,10 @@ test_tables(void)
 	html("| a | b\n| --- | ---\n  | 1 | 2\n", TABLE("", "a", "b", "1", "2"), HOEDOWN_EXT_TABLES, 0);
 	/* this pipe follows an empty cell */
 	html("   | b\n---|---\n   | 2\n", TABLE("", "", "b", "", "2"), HOEDOWN_EXT_TABLES, 0);
+	/* the only pipe of a row is a leading one */
+	html("| a |\n| --- |\n |\n: b\n",
+		"<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n\n<tbody>\n<tr>\n<td>\nb</td>\n</tr>\n</tbody>\n</table>\n",
+		multi, 0);
 	/* the attribute isn't part of the cells */
 	html("a | b{.cls}\n--- | ---\n1 | 2\n", TABLE(" class=\"cls\"", "a", "b", "1", "2"), attr, 0);
 	html("a | b {#id x=\"a|b\"}\n--- | ---\n1 | 2\n", TABLE(" id=\"id\" x=\"a|b\"", "a", "b", "1", "2"), attr, 0);
