@@ -3821,12 +3821,20 @@ is_html_comment(const uint8_t *data, size_t beg, size_t end, size_t *last)
 	return 1;
 }
 
+/* is_blank • whether a char of the original document is a space or a tab */
+static int
+is_blank(uint8_t c)
+{
+	return c == ' ' || c == '\t';
+}
+
 /* is_ref • returns whether a line is a reference or not */
 static int
-is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs)
+is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs, int special_attribute)
 {
 /*	int n; */
-	size_t i = 0;
+	size_t i = 0, eol;
+	int in_brackets;
 	size_t id_offset, id_end;
 	size_t link_offset, link_end;
 	size_t title_offset, title_end;
@@ -3854,47 +3862,61 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 	i++;
 	if (i >= end || data[i] != ':') return 0;
 	i++;
-	while (i < end && data[i] == ' ') i++;
+	while (i < end && is_blank(data[i])) i++;
 	if (i < end && (data[i] == '\n' || data[i] == '\r')) {
 		i++;
-		if (i < end && data[i] == '\r' && data[i - 1] == '\n') i++; }
-	while (i < end && data[i] == ' ') i++;
+		if (i < end && data[i] == '\n' && data[i - 1] == '\r') i++; }
+	while (i < end && is_blank(data[i])) i++;
 	if (i >= end) return 0;
 
 	/* link: spacing-free sequence, optionally between angle brackets */
-	if (data[i] == '<')
+	in_brackets = data[i] == '<';
+	if (in_brackets)
 		i++;
 
 	link_offset = i;
 
-	while (i < end && data[i] != ' ' && data[i] != '\n' && data[i] != '\r')
+	while (i < end && !is_blank(data[i]) && data[i] != '\n' && data[i] != '\r')
 		i++;
 
-	if (data[i - 1] == '>') link_end = i - 1;
+	if (in_brackets && data[i - 1] == '>') link_end = i - 1;
 	else link_end = i;
 
-	/* optional spacer: (space | tab)* (newline | '\'' | '"' | '(' ) */
-	while (i < end && data[i] == ' ') i++;
+	/* optional spacer: (space | tab)* (newline | '\'' | '"' | '(' | '{' ) */
+	while (i < end && is_blank(data[i])) i++;
+
+	/* special attribute without a title, up to the end of the line */
+	if (special_attribute && i < end && data[i] == '{') {
+		attr_offset = i + 1;
+		while (i < end && data[i] != '\n' && data[i] != '\r') i++;
+		attr_end = i;
+		while (is_blank(data[attr_end - 1])) attr_end--;
+		attr_end--;
+		if (data[attr_end] != '}')
+			return 0;
+	}
+
 	if (i < end && data[i] != '\n' && data[i] != '\r'
 			&& data[i] != '\'' && data[i] != '"' && data[i] != '(')
 		return 0;
 	line_end = 0;
 	/* computing end-of-line */
 	if (i >= end || data[i] == '\r' || data[i] == '\n') line_end = i;
-	if (i + 1 < end && data[i] == '\n' && data[i + 1] == '\r')
+	if (i + 1 < end && data[i] == '\r' && data[i + 1] == '\n')
 		line_end = i + 1;
 
 	/* optional (space|tab)* spacer after a newline */
 	if (line_end) {
 		i = line_end + 1;
-		while (i < end && data[i] == ' ') i++; }
+		while (i < end && is_blank(data[i])) i++; }
 
 	/* optional title: any non-newline sequence enclosed in '"()
 					alone on its line */
 	title_offset = title_end = 0;
-	if (i + 1 < end
+	if (!attr_end && i + 1 < end
 	&& (data[i] == '\'' || data[i] == '"' || data[i] == '(')) {
 		char d = data[i++];
+		if (d == '(') d = ')';
 		title_offset = i;
 
 		/* looking for end of tile */
@@ -3911,19 +3933,32 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 				i++;
 			}
 
+			/* spaces at the end of the line aren't part of anything */
+			eol = i;
+			while (is_blank(data[eol-1])) {
+				eol--;
+			}
+
 			/* looking for attribute */
-			if (data[i-1] == '}' &&
-				memchr(&data[attr_offset], '{', i - attr_offset)) {
-				while (attr_offset < i && data[attr_offset] != '{') {
+			if (data[eol-1] == '}' && (d != ')' || special_attribute) &&
+				memchr(&data[attr_offset], '{', eol - attr_offset)) {
+				while (attr_offset < eol && data[attr_offset] != '{') {
 					++attr_offset;
 				}
+				/* the title can contain its delimiter */
+				title_end = attr_offset - 1;
+				while (data[title_end] != d) {
+					title_end--;
+				}
 				++attr_offset;
-				attr_end = i - 1;
+				attr_end = eol - 1;
 			} else {
-				if (data[i-1] == d) {
-					title_end = i - 1;
+				if (data[eol-1] == d) {
+					title_end = eol - 1;
+				} else if (d == ')') {
+					return 0; /* text after the title */
 				} else {
-					title_end = i;
+					title_end = eol;
 				}
 				attr_offset = 0;
 				attr_end = 0;
@@ -3938,19 +3973,19 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 			while (i < end && data[i] != '\n' && data[i] != '\r') {
 				i++;
 			}
-			if (i + 1 < end && data[i] == '\n' && data[i + 1] == '\r') {
-				title_end = i + 1;
-			} else {
-				title_end = i;
+			title_end = i;
+			eol = i;
+			if (i + 1 < end && data[i] == '\r' && data[i + 1] == '\n') {
+				eol = i + 1;
 			}
 			/* stepping back */
 			i -= 1;
-			while (i > title_offset && data[i] == ' ') {
+			while (i > title_offset && is_blank(data[i])) {
 				i -= 1;
 			}
 			if (i > title_offset &&
 				(data[i] == '\'' || data[i] == '"' || data[i] == ')')) {
-				line_end = title_end;
+				line_end = eol;
 				title_end = i;
 			}
 		}
@@ -4169,7 +4204,8 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 				i++;
 			}
 			beg = end;
-		} else if (is_ref(data, beg, size, &end, doc->refs)) {
+		} else if (is_ref(data, beg, size, &end, doc->refs,
+				(doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) != 0)) {
 			if (doc->md.ref) {
 				hoedown_buffer original = { NULL, 0, 0, 0, NULL, NULL, NULL };
 				original.data = (uint8_t*) (data + beg);

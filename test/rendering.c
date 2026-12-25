@@ -160,6 +160,34 @@ test_attributes(void)
 }
 
 static void
+test_references(void)
+{
+	const unsigned int ext = HOEDOWN_EXT_SPECIAL_ATTRIBUTE;
+
+	/* CRLF is a single line ending */
+	html("[a]:\r\n/url\r\n\r\n[a]\r\n", "<p><a href=\"/url\">a</a></p>\n", 0, 0);
+	html("[a]: /url\r\n\"t\"\r\n\r\n[a]\r\n", "<p><a href=\"/url\" title=\"t\">a</a></p>\n", 0, 0);
+	html("[a]: /url (t)\r\n\r\n[a]\r\n", "<p><a href=\"/url\" title=\"t\">a</a></p>\n", 0, 0);
+	/* only enclosing angle brackets are removed */
+	html("[a]: /url>\n\n[a]\n", "<p><a href=\"/url%3E\">a</a></p>\n", 0, 0);
+	html("[a]: </url>\n\n[a]\n", "<p><a href=\"/url\">a</a></p>\n", 0, 0);
+	/* tabs are spacing */
+	html("[a]:\t/url\t\"t\"\t\n\n[a]\n", "<p><a href=\"/url\" title=\"t\">a</a></p>\n", 0, 0);
+	/* titles in parentheses */
+	html("[a]: /url (t) {#id}\n\n[a]\n", "<p><a href=\"/url\" title=\"t\" id=\"id\">a</a></p>\n", ext, 0);
+	html("[a]: /url (t (u) v) {#id}\n\n[a]\n", "<p><a href=\"/url\" title=\"t (u) v\" id=\"id\">a</a></p>\n", ext, 0);
+	html("[a]: /url (t (u) v)\n\n[a]\n", "<p><a href=\"/url\" title=\"t (u) v\">a</a></p>\n", ext, 0);
+	html("[a]: /url (t) x\n", "<p>[a]: /url (t) x</p>\n", ext, 0);
+	/* attributes without a title */
+	html("[a]: /url {#id .c}  \n\n[a]\n", "<p><a href=\"/url\" id=\"id\" class=\"c\">a</a></p>\n", ext, 0);
+	html("[a]: /url {#id} x\n", "<p>[a]: /url {#id} x</p>\n", ext, 0);
+	html("[a]: /url {#id}\n", "<p>[a]: /url {#id}</p>\n", 0, 0);
+	/* spaces at the end of the line */
+	html("[a]: /url \"t\"   \n\n[a]\n", "<p><a href=\"/url\" title=\"t\">a</a></p>\n", 0, 0);
+	html("[a]: /url \"t\" {#id}   \n\n[a]\n", "<p><a href=\"/url\" title=\"t\" id=\"id\">a</a></p>\n", ext, 0);
+}
+
+static void
 test_blocks(void)
 {
 	html("# foo \\#\n", "<h1>foo #</h1>\n", 0, 0);
@@ -175,6 +203,7 @@ main(void)
 	test_header_ids();
 	test_toc();
 	test_attributes();
+	test_references();
 	test_blocks();
 
 	if (failures) {
