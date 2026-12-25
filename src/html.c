@@ -42,7 +42,7 @@ hoedown_html_is_tag(const uint8_t *data, size_t size, const char *tagname)
 		if (*tagname == 0)
 			break;
 
-		if (data[i] != *tagname)
+		if (tolower(data[i]) != tolower((uint8_t)*tagname))
 			return HOEDOWN_HTML_TAG_NONE;
 	}
 

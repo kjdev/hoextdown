@@ -85,6 +85,20 @@ toc(const char *input, const char *expected)
 }
 
 static void
+smartypants(const char *input, const char *expected)
+{
+	size_t size = strlen(input);
+	uint8_t *in = copy_input(input, size);
+	hoedown_buffer *ob = hoedown_buffer_new(64);
+
+	hoedown_html_smartypants(ob, in, size);
+	check(input, ob, expected);
+
+	hoedown_buffer_free(ob);
+	free(in);
+}
+
+static void
 test_header_ids(void)
 {
 	/* a header is not a repetition of a longer one */
@@ -200,6 +214,20 @@ test_blocks(void)
 }
 
 static void
+test_smartypants(void)
+{
+	smartypants("\\", "\\");
+	smartypants("a\\", "a\\");
+	smartypants("1/4thx 3/4thsx 1/4th 1/4ths 3/4ths", "1/4thx 3/4thsx &frac14;th &frac14;ths &frac34;ths");
+	smartypants("<!--x-->(c)", "<!--x-->&copy;");
+	smartypants("<!--(c)-->", "<!--(c)-->");
+	smartypants("<!--(c)", "<!--(c)");
+	smartypants("<CODE>\"a\"</CODE>", "<CODE>\"a\"</CODE>");
+	smartypants("<b title=\"a>b(c)\">(c)</b>", "<b title=\"a>b(c)\">&copy;</b>");
+	smartypants("<b title=\"a>(c)", "<b title=\"a>&copy;");
+}
+
+static void
 test_lists(void)
 {
 	const unsigned int both = HOEDOWN_HTML_USE_TASK_LIST | HOEDOWN_HTML_USE_RADIO_LIST;
@@ -251,6 +279,7 @@ main(void)
 	test_attributes();
 	test_references();
 	test_blocks();
+	test_smartypants();
 	test_lists();
 	test_tables();
 

@@ -274,7 +274,9 @@ smartypants_cb__number(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 
 		if (text[0] == '1' && text[1] == '/' && text[2] == '4') {
 			if (size == 3 || word_boundary(text[3]) ||
-				(size >= 5 && tolower(text[3]) == 't' && tolower(text[4]) == 'h')) {
+				(size >= 5 && tolower(text[3]) == 't' && tolower(text[4]) == 'h' &&
+				(size == 5 || word_boundary(text[5]) ||
+				(tolower(text[5]) == 's' && (size == 6 || word_boundary(text[6])))))) {
 				HOEDOWN_BUFPUTSL(ob, "&frac14;");
 				return 2;
 			}
@@ -282,7 +284,8 @@ smartypants_cb__number(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 
 		if (text[0] == '3' && text[1] == '/' && text[2] == '4') {
 			if (size == 3 || word_boundary(text[3]) ||
-				(size >= 6 && tolower(text[3]) == 't' && tolower(text[4]) == 'h' && tolower(text[5]) == 's')) {
+				(size >= 6 && tolower(text[3]) == 't' && tolower(text[4]) == 'h' && tolower(text[5]) == 's' &&
+				(size == 6 || word_boundary(text[6])))) {
 				HOEDOWN_BUFPUTSL(ob, "&frac34;");
 				return 2;
 			}
@@ -303,6 +306,27 @@ smartypants_cb__dquote(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 	return 0;
 }
 
+/* tag_end • returns the position of the '>' closing the tag, or size */
+static size_t
+tag_end(const uint8_t *text, size_t size)
+{
+	size_t i;
+	uint8_t previous = 0;
+
+	for (i = 0; i < size && text[i] != '>'; i++) {
+		/* a quoted attribute value may contain '>' */
+		if (previous == '=' && (text[i] == '"' || text[i] == '\'')) {
+			const uint8_t *quote = memchr(text + i + 1, text[i], size - i - 1);
+			if (quote)
+				i = quote - text;
+		}
+		if (!isspace(text[i]))
+			previous = text[i];
+	}
+
+	return i;
+}
+
 static size_t
 smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size)
 {
@@ -319,12 +343,14 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 		while (i + 3 < size && memcmp(text + i, "-->",  3) != 0)
 			i++;
 		i += 3;
-		hoedown_buffer_put(ob, text, i < size ? i + 1 : size);
-		return i;
+		if (i > size)
+			i = size;
+		hoedown_buffer_put(ob, text, i);
+		/* the caller skips the last character itself */
+		return i - 1;
 	}
 
-	while (i < size && text[i] != '>')
-		i++;
+	i = tag_end(text, size);
 
 	for (tag = 0; tag < skip_tags_count; ++tag) {
 		if (hoedown_html_is_tag(text, size, skip_tags[tag]) == HOEDOWN_HTML_TAG_OPEN)
@@ -356,8 +382,10 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 static size_t
 smartypants_cb__escape(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size)
 {
-	if (size < 2)
+	if (size < 2) {
+		hoedown_buffer_putc(ob, '\\');
 		return 0;
+	}
 
 	switch (text[1]) {
 	case '\\':
