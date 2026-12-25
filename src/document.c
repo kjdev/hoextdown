@@ -136,6 +136,7 @@ struct hoedown_document {
 	hoedown_extensions ext_flags;
 	size_t max_nesting;
 	int in_link_body;
+	size_t span_consumed;	/* bytes of the current span handled by earlier triggers */
 
 	/* extra information provided to callbacks */
 	const hoedown_buffer *link_id;
@@ -474,7 +475,8 @@ script_tag_length(uint8_t *data, size_t size)
 		++i;
 	}
 
-	if (i >= size) return i;
+	/* no closing ?> */
+	if (i >= size) return 0;
 
 	return i + 1;
 }
@@ -554,7 +556,14 @@ tag_length(uint8_t *data, size_t size, hoedown_autolink_type *autolink, int scri
 	}
 
 	/* looking for something looking like a tag end */
-	while (i < size && data[i] != '>') i++;
+	for (; i < size && data[i] != '>'; i++) {
+		/* a quoted attribute value may contain '>' */
+		if (data[i] == '=' && i + 1 < size && (data[i + 1] == '"' || data[i + 1] == '\'')) {
+			const uint8_t *quote = memchr(data + i + 2, data[i + 1], size - i - 2);
+			if (quote)
+				i = quote - data;
+		}
+	}
 	if (i >= size) return 0;
 	return i + 1;
 }
@@ -617,6 +626,7 @@ parse_inline(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t si
 				consumed = i;
 			}
 		} else {
+			doc->span_consumed = consumed;
 			end = markdown_char_ptrs[ (int)active_char[data[end]] ](ob, doc, data + i, i - consumed, size - i);
 			if (!end) /* no action from the callback */
 				end = i + 1;
@@ -1052,8 +1062,11 @@ parse_math(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offs
 	/* if this is a $$ and MATH_EXPLICIT is not active,
 	 * guess whether displaymode should be enabled from the context */
 	i += delimsz;
-	if (delimsz == 2 && !(doc->ext_flags & HOEDOWN_EXT_MATH_EXPLICIT))
+	if (delimsz == 2 && !(doc->ext_flags & HOEDOWN_EXT_MATH_EXPLICIT)) {
+		/* offset only goes back to the end of the previous trigger */
+		offset += doc->span_consumed;
 		displaymode = is_empty_all(data - offset, offset) && is_empty_all(data + i, size - i);
+	}
 
 	/* call callback */
 	if (doc->md.math(ob, &text, displaymode, &doc->data))
@@ -1257,6 +1270,7 @@ char_escape(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t off
 			doc->md.normal_text(ob, &work, &doc->data);
 		}
 		else hoedown_buffer_putc(ob, data[0]);
+		return 1;
 	}
 
 	return 2;
@@ -1267,16 +1281,17 @@ char_escape(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t off
 static size_t
 char_entity(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offset, size_t size)
 {
-	size_t end = 1;
+	size_t end = 1, name;
 	hoedown_buffer work = { 0, 0, 0, 0, NULL, NULL, NULL };
 
 	if (end < size && data[end] == '#')
 		end++;
 
+	name = end;
 	while (end < size && isalnum(data[end]))
 		end++;
 
-	if (end < size && data[end] == ';')
+	if (end > name && end < size && data[end] == ';')
 		end++; /* real entity */
 	else
 		return 0; /* lone '&' */
@@ -1305,6 +1320,10 @@ char_langle_tag(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 
 	if (end > 2) {
 		if (doc->md.autolink && altype != HOEDOWN_AUTOLINK_NONE) {
+			/* links can't be nested */
+			if (doc->in_link_body)
+				return 0;
+
 			hoedown_buffer *u_link = newbuf(doc, BUFFER_SPAN);
 			work.data = data + 1;
 			work.size = end - 2;
@@ -1460,12 +1479,14 @@ char_link(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
 
 		fr = find_footnote_ref(&doc->footnotes_found, id.data, id.size);
 
-		/* mark footnote used */
-		if (fr && !fr->is_used) {
-			if(!add_footnote_ref(&doc->footnotes_used, fr))
-				goto cleanup;
-			fr->is_used = 1;
-			fr->num = doc->footnotes_used.count;
+		if (fr) {
+			/* mark footnote used */
+			if (!fr->is_used) {
+				if(!add_footnote_ref(&doc->footnotes_used, fr))
+					goto cleanup;
+				fr->is_used = 1;
+				fr->num = doc->footnotes_used.count;
+			}
 
 			/* render */
 			if (doc->md.footnote_ref) {
@@ -1634,9 +1655,10 @@ char_link(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
 		} else {
 			/* disable autolinking when parsing inline the
 			 * content of a link */
+			int in_link_body = doc->in_link_body;
 			doc->in_link_body = 1;
 			parse_inline(content, doc, data + 1, txt_e - 1);
-			doc->in_link_body = 0;
+			doc->in_link_body = in_link_body;
 		}
 	}
 
@@ -1730,7 +1752,8 @@ char_superscript(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_
 		sup_start = 2;
 		sup_len = find_emph_char(data + 2, size - 2, ')') + 2;
 
-		if (sup_len == size)
+		/* no closing parenthesis */
+		if (sup_len == size || data[sup_len] != ')')
 			return 0;
 	} else {
 		sup_start = sup_len = 1;

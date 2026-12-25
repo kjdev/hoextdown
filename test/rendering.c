@@ -202,6 +202,68 @@ test_references(void)
 }
 
 static void
+test_footnotes(void)
+{
+	const char *expected =
+		"<p>a<sup id=\"fnref1\"><a href=\"#fn1\" rel=\"footnote\">1</a></sup>"
+		" b<sup><a href=\"#fn1\" rel=\"footnote\">1</a></sup></p>\n\n"
+		"<div class=\"footnotes\">\n<hr>\n<ol>\n\n<li id=\"fn1\">\n"
+		"<p>note&nbsp;<a href=\"#fnref1\" rev=\"footnote\">&#8617;</a></p>\n"
+		"</li>\n\n</ol>\n</div>\n";
+	html("a[^1] b[^1]\n\n[^1]: note\n", expected, HOEDOWN_EXT_FOOTNOTES, 0);
+
+	html("a[^1]\n\n[^1]: <P>note</P>\n",
+		"<p>a<sup id=\"fnref1\"><a href=\"#fn1\" rel=\"footnote\">1</a></sup></p>\n\n"
+		"<div class=\"footnotes\">\n<hr>\n<ol>\n\n<li id=\"fn1\">\n"
+		"<P>note&nbsp;<a href=\"#fnref1\" rev=\"footnote\">&#8617;</a></P>\n"
+		"</li>\n\n</ol>\n</div>\n", HOEDOWN_EXT_FOOTNOTES, 0);
+
+	/* no paragraph to add the link to */
+	html("a[^1]\n\n[^1]: ```\n    a\n    ```\n",
+		"<p>a<sup id=\"fnref1\"><a href=\"#fn1\" rel=\"footnote\">1</a></sup></p>\n\n"
+		"<div class=\"footnotes\">\n<hr>\n<ol>\n\n<li id=\"fn1\">\n"
+		"<pre><code>a\n</code></pre>\n<p><a href=\"#fnref1\" rev=\"footnote\">&#8617;</a></p>\n"
+		"</li>\n\n</ol>\n</div>\n", HOEDOWN_EXT_FOOTNOTES | HOEDOWN_EXT_FENCED_CODE, 0);
+
+	/* </p> in a script doesn't end a paragraph */
+	html("a[^1]\n\n[^1]: ``` script@x\n    a</p>\n    ```\n\n    b\n",
+		"<p>a<sup id=\"fnref1\"><a href=\"#fn1\" rel=\"footnote\">1</a></sup></p>\n\n"
+		"<div class=\"footnotes\">\n<hr>\n<ol>\n\n<li id=\"fn1\">\n"
+		"<script type=\"x\">\na</p>\n</script>\n\n"
+		"<p>b&nbsp;<a href=\"#fnref1\" rev=\"footnote\">&#8617;</a></p>\n"
+		"</li>\n\n</ol>\n</div>\n", HOEDOWN_EXT_FOOTNOTES | HOEDOWN_EXT_FENCED_CODE,
+		HOEDOWN_HTML_FENCED_CODE_SCRIPT);
+}
+
+static void
+test_spans(void)
+{
+	html("^(abc\n", "<p>^(abc</p>\n", HOEDOWN_EXT_SUPERSCRIPT, 0);
+	html("a^(b c) d\n", "<p>a<sup>b c</sup> d</p>\n", HOEDOWN_EXT_SUPERSCRIPT, 0);
+	html("&; &#; &amp; &#65;\n", "<p>&amp;; &amp;#; &amp; &#65;</p>\n", 0, 0);
+	/* no automatic links inside of a link */
+	html("[a [b](x) www.y.zz](z)\n",
+		"<p><a href=\"z\">a <a href=\"x\">b</a> www.y.zz</a></p>\n", HOEDOWN_EXT_AUTOLINK, 0);
+	html("[a <http://q.r/s>](z)\n",
+		"<p><a href=\"z\">a &lt;http://q.r/s&gt;</a></p>\n", 0, 0);
+	html("<http://q.r/s>\n", "<p><a href=\"http://q.r/s\">http://q.r/s</a></p>\n", 0, 0);
+	html("<MAILTO:a@b.c>\n", "<p><a href=\"MAILTO:a@b.c\">a@b.c</a></p>\n", 0, 0);
+	/* a dot after an address, but not instead of one in it */
+	html("a@b.com. c\n", "<p><a href=\"mailto:a@b.com\">a@b.com</a>. c</p>\n", HOEDOWN_EXT_AUTOLINK, 0);
+	html("a@b. c\n", "<p>a@b. c</p>\n", HOEDOWN_EXT_AUTOLINK, 0);
+	/* tags */
+	html("a <? b *em* c\n", "<p>a &lt;? b <em>em</em> c</p>\n", HOEDOWN_EXT_SCRIPT_TAGS, 0);
+	html("a <? b *em* ?> c\n", "<p>a <? b *em* ?> c</p>\n", HOEDOWN_EXT_SCRIPT_TAGS, 0);
+	html("<img alt=\"a>*b*>\">\n", "<p><img alt=\"a>*b*>\"></p>\n", 0, 0);
+	html("<b a=\"c>*d*\n", "<p><b a=\"c><em>d</em></p>\n", 0, 0);
+	/* only math on its own is displayed as a block */
+	html("*x* $$y$$\n", "<p><em>x</em> \\(y\\)</p>\n", HOEDOWN_EXT_MATH, 0);
+	html("x $$y$$\n", "<p>x \\(y\\)</p>\n", HOEDOWN_EXT_MATH, 0);
+	html("$$y$$\n", "<p>\\[y\\]</p>\n", HOEDOWN_EXT_MATH, 0);
+	html("a\\\n", "<p>a\\</p>\n", 0, 0);
+}
+
+static void
 test_blocks(void)
 {
 	html("# foo \\#\n", "<h1>foo #</h1>\n", 0, 0);
@@ -278,6 +340,8 @@ main(void)
 	test_toc();
 	test_attributes();
 	test_references();
+	test_footnotes();
+	test_spans();
 	test_blocks();
 	test_smartypants();
 	test_lists();

@@ -246,7 +246,7 @@ rndr_autolink(hoedown_buffer *ob, const hoedown_buffer *link, hoedown_autolink_t
 	 * an actual URI, e.g. `mailto:foo@bar.com`, we don't
 	 * want to print the `mailto:` prefix
 	 */
-	if (hoedown_buffer_prefix(link, "mailto:") == 0) {
+	if (link->size >= 7 && strncasecmp((char *)link->data, "mailto:", 7) == 0) {
 		escape_html(ob, link->data + 7, link->size - 7);
 	} else {
 		escape_html(ob, link->data, link->size);
@@ -947,22 +947,29 @@ rndr_footnotes(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 	if (content) hoedown_buffer_put(ob, content->data, content->size);
 
 	HOEDOWN_BUFPUTSL(ob, "\n</ol>\n</div>\n");
+
+	/* the renderer may be used for another document */
+	state->last_footnote = 0;
 }
 
 static void
 rndr_footnote_def(hoedown_buffer *ob, const hoedown_buffer *content, unsigned int num, const hoedown_renderer_data *data)
 {
 	size_t i = 0;
-	int pfound = 0;
+	int pfound = 0, in_script = 0;
 
 	/* insert anchor at the end of first paragraph block */
-	if (content) {
-		while ((i+3) < content->size) {
-			if (content->data[i++] != '<') continue;
-			if (content->data[i++] != '/') continue;
-			if (content->data[i++] != 'p' && content->data[i] != 'P') continue;
-			if (content->data[i] != '>') continue;
-			i -= 3;
+	for (; content && i < content->size; i++) {
+		const uint8_t *tag = content->data + i;
+		size_t size = content->size - i;
+
+		if (*tag != '<')
+			continue;
+		if (in_script) {
+			in_script = hoedown_html_is_tag(tag, size, "script") != HOEDOWN_HTML_TAG_CLOSE;
+		} else if (hoedown_html_is_tag(tag, size, "script") == HOEDOWN_HTML_TAG_OPEN) {
+			in_script = 1;
+		} else if (hoedown_html_is_tag(tag, size, "p") == HOEDOWN_HTML_TAG_CLOSE) {
 			pfound = 1;
 			break;
 		}
@@ -973,8 +980,9 @@ rndr_footnote_def(hoedown_buffer *ob, const hoedown_buffer *content, unsigned in
 		hoedown_buffer_put(ob, content->data, i);
 		hoedown_buffer_printf(ob, "&nbsp;<a href=\"#fnref%d\" rev=\"footnote\">&#8617;</a>", num);
 		hoedown_buffer_put(ob, content->data + i, content->size - i);
-	} else if (content) {
-		hoedown_buffer_put(ob, content->data, content->size);
+	} else {
+		if (content) hoedown_buffer_put(ob, content->data, content->size);
+		hoedown_buffer_printf(ob, "<p><a href=\"#fnref%d\" rev=\"footnote\">&#8617;</a></p>\n", num);
 	}
 	HOEDOWN_BUFPUTSL(ob, "</li>\n");
 }
@@ -982,7 +990,17 @@ rndr_footnote_def(hoedown_buffer *ob, const hoedown_buffer *content, unsigned in
 static int
 rndr_footnote_ref(hoedown_buffer *ob, unsigned int num, const hoedown_renderer_data *data)
 {
-	hoedown_buffer_printf(ob, "<sup id=\"fnref%d\"><a href=\"#fn%d\" rel=\"footnote\">%d</a></sup>", num, num, num);
+	hoedown_html_renderer_state *state = data->opaque;
+
+	/* footnotes are numbered in the order they are first referenced; only that
+	 * first reference gets the id the footnote links back to */
+	if (num > state->last_footnote) {
+		state->last_footnote = num;
+		hoedown_buffer_printf(ob, "<sup id=\"fnref%d\">", num);
+	} else {
+		HOEDOWN_BUFPUTSL(ob, "<sup>");
+	}
+	hoedown_buffer_printf(ob, "<a href=\"#fn%d\" rel=\"footnote\">%d</a></sup>", num, num);
 	return 1;
 }
 
