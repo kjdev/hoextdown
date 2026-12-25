@@ -77,10 +77,41 @@ test_extension_flags(void)
 		HOEDOWN_EXT_NO_INTRA_UNDERLINE_EMPHASIS, 0);
 }
 
+static void
+test_attributes(void)
+{
+	const unsigned int ext = HOEDOWN_EXT_SPECIAL_ATTRIBUTE;
+
+	/* only whole names are special */
+	html("# h {i=red}\n", "<h1 i=\"red\">h</h1>\n", ext, 0);
+	html("# h {cl=red}\n", "<h1 cl=\"red\">h</h1>\n", ext, 0);
+	html("# h {=quux}\n", "<h1>h</h1>\n", ext, 0);
+	html("# h {ID=a Class=b}\n", "<h1 id=\"a\" class=\"b\">h</h1>\n", ext, 0);
+	/* spaces after the block */
+	html("Text {@paragraph #id .c}   \n", "<p id=\"id\" class=\"c\">Text</p>\n", ext, 0);
+	html("C# {@paragraph #id}\n", "<p id=\"id\">C#</p>\n", ext, 0);
+	html("    code  \n", "<pre><code>code  \n</code></pre>\n", ext, 0);
+	/* '#' only closes atx headers */
+	html("C# {#id}\n===\n", "<h1 id=\"id\">C#</h1>\n", ext, 0);
+	html("# C # {#id}\n", "<h1 id=\"id\">C</h1>\n", ext, 0);
+	html("# C\\# {#id}\n", "<h1 id=\"id\">C#</h1>\n", ext, 0);
+	html("Term# {.c}\n: Def\n", "<dl>\n<dt class=\"c\">Term#</dt>\n<dd>Def</dd>\n</dl>\n",
+		ext | HOEDOWN_EXT_DEFINITION_LISTS, 0);
+	/* one escaped brace is enough */
+	html("* x \\{#id}\n", "<ul>\n<li>x {#id}</li>\n</ul>\n", ext, 0);
+	html("* x {#id\\}\n", "<ul>\n<li>x {#id}</li>\n</ul>\n", ext, 0);
+	html("* x \\\\{#id}\n", "<ul>\n<li id=\"id\">x \\</li>\n</ul>\n", ext, 0);
+	/* '}' as the activation character */
+	render(hoedown_html_renderer_new(0, 0), "`x`{}\n", "<p><code>x</code>{}</p>\n", NULL, ext, '}');
+	render(hoedown_html_renderer_new(0, 0), "# h {}\n", "<h1>h {}</h1>\n", NULL, ext, '}');
+	render(hoedown_html_renderer_new(0, 0), "# h {} .c}\n", "<h1 class=\"c\">h</h1>\n", NULL, ext, '}');
+}
+
 int
 main(void)
 {
 	test_extension_flags();
+	test_attributes();
 
 	if (failures) {
 		printf("%d failed\n", failures);

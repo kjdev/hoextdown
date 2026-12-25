@@ -66,13 +66,20 @@ static void escape_href(hoedown_buffer *ob, const uint8_t *source, size_t length
 /********************
  * GENERIC RENDERER *
  ********************/
-static int
-rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, const hoedown_renderer_data *data)
+typedef enum {
+	ATTRIBUTE_NONE,	/* no attributes left */
+	ATTRIBUTE_ID,	/* #id or id=val */
+	ATTRIBUTE_CLASS,	/* .cls or class=val */
+	ATTRIBUTE_OTHER	/* key=val */
+} attribute_type;
+
+/* next_attribute • scans the next attribute with a value, starting at *pos.
+ * key and val point into buf; key is only set for ATTRIBUTE_OTHER. */
+static attribute_type
+next_attribute(const uint8_t *buf, size_t size, size_t *pos, hoedown_buffer *key, hoedown_buffer *val)
 {
 	/* i keeps track of how much we've parsed so far. */
-	size_t i = 0;
-	int rendered_id = 0;
-	int must_free_class = 0;
+	size_t i = *pos;
 
 	while (i < size) {
 		/* An attribute can come in a variety of shapes:
@@ -83,8 +90,7 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 		 * We look for each case and set the key and val variables. We ignore text
 		 * that does not match the patterns above (e.g., single words).
 		 * */
-		int is_id = 0;
-		int is_class = 0;
+		attribute_type type = ATTRIBUTE_OTHER;
 		size_t key_start = 0, key_end = 0, val_start = 0, val_end = 0;
 
 		/* Skip to the first non-space character */
@@ -93,14 +99,14 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 
 		if (buf[i] == '#') {
 			/* #id */
-			is_id = 1;
+			type = ATTRIBUTE_ID;
 			++i;
 		} else if (buf[i] == '.') {
 			/* .cls */
-			is_class = 1;
+			type = ATTRIBUTE_CLASS;
 			++i;
 		}
-		if (is_id || is_class) {
+		if (type != ATTRIBUTE_OTHER) {
 			val_start = i;
 			for (val_end = val_start; val_end < size && buf[val_end] != ' '; ++val_end) {}
 			i = val_end;
@@ -112,10 +118,10 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 			if (i >= size) break;
 			++i;
 			if (buf[key_end] != '=') continue;
-			if (strncasecmp((char *)buf + key_start, "id", key_end - key_start) == 0) {
-				is_id = 1;
-			} else if (strncasecmp((char *)buf + key_start, "class", key_end - key_start) == 0) {
-				is_class = 1;
+			if (key_end - key_start == 2 && strncasecmp((char *)buf + key_start, "id", 2) == 0) {
+				type = ATTRIBUTE_ID;
+			} else if (key_end - key_start == 5 && strncasecmp((char *)buf + key_start, "class", 5) == 0) {
+				type = ATTRIBUTE_CLASS;
 			}
 
 			val_start = i;
@@ -133,28 +139,50 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 			}
 		}
 
-		/* Now that we found our keys and values, let's render the attribute. */
-		if (is_id) {
+		if (type == ATTRIBUTE_OTHER ? key_end == key_start : val_end == val_start)
+			continue;
+
+		key->data = (uint8_t *)buf + key_start;
+		key->size = key_end - key_start;
+		val->data = (uint8_t *)buf + val_start;
+		val->size = val_end - val_start;
+		*pos = i;
+		return type;
+	}
+
+	*pos = size;
+	return ATTRIBUTE_NONE;
+}
+
+static int
+rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, const hoedown_renderer_data *data)
+{
+	hoedown_buffer key = { 0, 0, 0, 0, NULL, NULL, NULL };
+	hoedown_buffer val = { 0, 0, 0, 0, NULL, NULL, NULL };
+	attribute_type type;
+	size_t i = 0;
+	int rendered_id = 0;
+	int must_free_class = 0;
+
+	while ((type = next_attribute(buf, size, &i, &key, &val)) != ATTRIBUTE_NONE) {
+		if (type == ATTRIBUTE_ID) {
 			if (rendered_id) continue;
-			if (val_end == val_start) continue;
 			rendered_id = 1;
 			HOEDOWN_BUFPUTSL(ob, " id=\"");
-			escape_html(ob, buf + val_start, val_end - val_start);
+			escape_html(ob, val.data, val.size);
 			hoedown_buffer_putc(ob, '"');
-		} else if (is_class) {
-			if (val_end == val_start) continue;
+		} else if (type == ATTRIBUTE_CLASS) {
 			if (!class) {
 				class = hoedown_buffer_new(size);
 				must_free_class = 1;
 			}
-			escape_html(class, buf + val_start, val_end - val_start);
+			escape_html(class, val.data, val.size);
 			hoedown_buffer_putc(class, ' ');
 		} else {
-			if (key_end == key_start) continue;
 			hoedown_buffer_putc(ob, ' ');
-			escape_html(ob, buf + key_start, key_end - key_start);
+			escape_html(ob, key.data, key.size);
 			HOEDOWN_BUFPUTSL(ob, "=\"");
-			escape_html(ob, buf + val_start, val_end - val_start);
+			escape_html(ob, val.data, val.size);
 			hoedown_buffer_putc(ob, '"');
 		}
 	}

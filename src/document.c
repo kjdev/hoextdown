@@ -629,6 +629,30 @@ parse_inline(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t si
 	}
 }
 
+/* is_escaped • returns whether special char at data[loc] is escaped by '\\' */
+static int
+is_escaped(uint8_t *data, size_t loc)
+{
+	size_t i = loc;
+	while (i >= 1 && data[i - 1] == '\\')
+		i--;
+
+	/* odd numbers of backslashes escapes data[loc] */
+	return (loc - i) % 2;
+}
+
+/* strip_closing_hashes • returns the end of a header without the '#' sequence
+ * closing it. An escaped '#' makes the whole sequence part of the text. */
+static size_t
+strip_closing_hashes(uint8_t *data, size_t end)
+{
+	size_t i = end;
+	while (i && data[i - 1] == '#')
+		i--;
+
+	return is_escaped(data, i) ? end : i;
+}
+
 /* parse_inline_attributes • parses inline attributes, returning the end position of the
  * attributes. attributes must be in the start. differs from parse_attributes in
  * that parses_attributes assumes attributes are at the end of data.*/
@@ -647,6 +671,7 @@ static size_t parse_inline_attributes(uint8_t *data, size_t size, struct hoedown
 		return 0;
 	}
 
+	i = attr_start;
 	while (i < size) {
 		/* ignore escaped characters */
 		if (data[i] == '\\') {
@@ -678,29 +703,32 @@ static size_t parse_attributes(uint8_t *data, size_t size, struct hoedown_buffer
 	}
 	len = i;
 
+	/* spaces after the block are only dropped along with it */
+	while (i && (data[i-1] == '\n' || data[i-1] == ' ')) {
+		i--;
+	}
+
 	if (i && data[i-1] == '}') {
+		end = i - 1;
 		do {
 			i--;
 		} while (i && data[i] != '{');
 
 		begin = i + 1;
-		end = len - 1;
 		while (i && data[i-1] == ' ') {
 			i--;
 		}
 	}
 
 	if (is_header && i && data[i-1] == '#') {
-		while (i && data[i-1] == '#') {
-			i--;
-		}
+		i = strip_closing_hashes(data, i);
 		while (i && data[i-1] == ' ') {
 			i--;
 		}
 	}
 
 	if (begin && end && data[begin-1] == '{' && data[end] == '}') {
-		if (begin >=2 && data[begin-2] == '\\' && data[end-1] == '\\') {
+		if (is_escaped(data, begin - 1) || is_escaped(data, end)) {
 			return len;
 		}
 
@@ -736,7 +764,7 @@ static size_t parse_attributes(uint8_t *data, size_t size, struct hoedown_buffer
 			if (attr) {
 				len = parse_attributes(data, len, attr, NULL, "", is_header, attr_activation);
 			}
-		} else if (attr && (!attr_activation || attr_activation == data[begin])) {
+		} else if (attr && (!attr_activation || (begin < end && attr_activation == data[begin]))) {
 			if (attr->size) {
 				hoedown_buffer_reset(attr);
 			}
@@ -749,18 +777,6 @@ static size_t parse_attributes(uint8_t *data, size_t size, struct hoedown_buffer
 	}
 
 	return len;
-}
-
-/* is_escaped • returns whether special char at data[loc] is escaped by '\\' */
-static int
-is_escaped(uint8_t *data, size_t loc)
-{
-	size_t i = loc;
-	while (i >= 1 && data[i - 1] == '\\')
-		i--;
-
-	/* odd numbers of backslashes escapes data[loc] */
-	return (loc - i) % 2;
 }
 
 /* is_backslashed • returns whether special char at data[loc] is preceded by '\\', a stricter interpretation of escaping than is_escaped. */
@@ -2221,13 +2237,11 @@ parse_paragraph(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	if (!level) {
 		hoedown_buffer *attr = newbuf(doc, BUFFER_ATTRIBUTE);
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-			parse_attributes(work.data, work.size, NULL, attr, "paragraph", 1, doc->attr_activation);
+			size_t len = parse_attributes(work.data, work.size, NULL, attr, "paragraph", 0, doc->attr_activation);
 			if (attr->size > 0) {
-				/* remove the length of the attribute from the work size - the 12 comes
-				* from the leading space (1), the paragraph (9), the @ symbol (1), and
-				* the {} (2) (any extra spaces in the attribute are included inside
-				* the attribute) */
-				work.size -= attr->size + 12;
+				work.size = len;
+				while (work.size && _isspace(data[work.size - 1]))
+					work.size--;
 			}
 		}
 
@@ -2273,7 +2287,7 @@ parse_paragraph(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 
 		len = work.size;
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-			len = parse_attributes(work.data, work.size, attr_work, NULL, "", 1, doc->attr_activation);
+			len = parse_attributes(work.data, work.size, attr_work, NULL, "", 0, doc->attr_activation);
 		}
 
 		parse_inline(header_work, doc, work.data, len);
@@ -2652,7 +2666,7 @@ parse_definition(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_
 		attr_work = newbuf(doc, BUFFER_ATTRIBUTE);
 
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-			len = parse_attributes(data + j, len, attr_work, NULL, "", 1, doc->attr_activation);
+			len = parse_attributes(data + j, len, attr_work, NULL, "", 0, doc->attr_activation);
 		}
 
 		parse_inline(work, doc, data + j, len);

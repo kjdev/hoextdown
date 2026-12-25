@@ -121,6 +121,10 @@ hoedown_buffer_put(hoedown_buffer *buf, const uint8_t *data, size_t size)
 {
 	assert(buf && buf->unit);
 
+	/* data and buf->data can be NULL */
+	if (!size)
+		return;
+
 	if (buf->size + size > buf->asize)
 		hoedown_buffer_grow(buf, buf->size + size);
 
