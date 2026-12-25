@@ -2289,6 +2289,8 @@ parse_paragraph(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
 			len = parse_attributes(work.data, work.size, attr_work, NULL, "", 0, doc->attr_activation);
 		}
+		while (len && work.data[len - 1] == ' ')
+			len--;
 
 		parse_inline(header_work, doc, work.data, len);
 
@@ -2748,8 +2750,10 @@ parse_atxheader(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	for (end = i; end < size && data[end] != '\n'; end++);
 	skip = end;
 
-	while (end && data[end - 1] == '#')
+	while (end && data[end - 1] == ' ')
 		end--;
+
+	end = strip_closing_hashes(data, end);
 
 	while (end && data[end - 1] == ' ')
 		end--;

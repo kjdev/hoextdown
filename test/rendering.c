@@ -78,6 +78,58 @@ test_extension_flags(void)
 }
 
 static void
+toc(const char *input, const char *expected)
+{
+	render(hoedown_html_toc_renderer_new(6), input, expected, NULL,
+		HOEDOWN_EXT_SPECIAL_ATTRIBUTE | HOEDOWN_EXT_FOOTNOTES, 0);
+}
+
+static void
+test_header_ids(void)
+{
+	/* a header is not a repetition of a longer one */
+	html("# re\n\n# r\n", "<h1 id=\"re\">re</h1>\n\n<h1 id=\"r\">r</h1>\n",
+		0, HOEDOWN_HTML_HEADER_ID);
+	/* different headers can have the same id */
+	html("# a b\n\n# a-b\n", "<h1 id=\"a-b\">a b</h1>\n\n<h1 id=\"a-b-1\">a-b</h1>\n",
+		0, HOEDOWN_HTML_HEADER_ID);
+	/* an id that isn't used isn't taken */
+	html("# Foo {#bar}\n\n# Foo\n", "<h1 id=\"bar\">Foo</h1>\n\n<h1 id=\"foo\">Foo</h1>\n",
+		HOEDOWN_EXT_SPECIAL_ATTRIBUTE, HOEDOWN_HTML_HEADER_ID);
+	toc("# Foo {#bar}\n\n# Foo\n",
+		"<ul>\n<li>\n<a href=\"#bar\">Foo</a>\n</li>\n<li>\n<a href=\"#foo\">Foo</a>\n</li>\n</ul>\n");
+	/* spaces at the end of the line */
+	html("# H ### \n", "<h1 id=\"h\">H</h1>\n", 0, HOEDOWN_HTML_HEADER_ID);
+	html("H   \n===\n", "<h1 id=\"h\">H</h1>\n", 0, HOEDOWN_HTML_HEADER_ID);
+	/* and a numbered id can already be taken */
+	html("# a\n\n# a-1\n\n# a\n",
+		"<h1 id=\"a\">a</h1>\n\n<h1 id=\"a-1\">a-1</h1>\n\n<h1 id=\"a-2\">a</h1>\n",
+		0, HOEDOWN_HTML_HEADER_ID);
+}
+
+static void
+test_toc(void)
+{
+	/* attributes without an id */
+	toc("# Title {.cls}\n", "<ul>\n<li>\n<a href=\"#title\">Title</a>\n</li>\n</ul>\n");
+	toc("# h {color=#fff}\n", "<ul>\n<li>\n<a href=\"#h\">h</a>\n</li>\n</ul>\n");
+	toc("# h {.cls #x}\n", "<ul>\n<li>\n<a href=\"#x\">h</a>\n</li>\n</ul>\n");
+	/* nested headers are not listed, but do count as repetitions */
+	toc("> # A\n\n# B\n", "<ul>\n<li>\n<a href=\"#b\">B</a>\n</li>\n</ul>\n");
+	toc("> # A\n\n# A\n", "<ul>\n<li>\n<a href=\"#a-1\">A</a>\n</li>\n</ul>\n");
+	toc("- # A\n\n# B\n", "<ul>\n<li>\n<a href=\"#b\">B</a>\n</li>\n</ul>\n");
+	/* ids that end up empty are numbered as in the document */
+	toc("# !\n\n# ?\n", "<ul>\n<li>\n<a href=\"#\">!</a>\n</li>\n<li>\n<a href=\"#-1\">?</a>\n</li>\n</ul>\n");
+	html("# !\n\n# ?\n", "<h1>!</h1>\n\n<h1 id=\"-1\">?</h1>\n", 0, HOEDOWN_HTML_HEADER_ID);
+	/* an empty header after a 64 byte one, which fills the reused buffer */
+	toc("# aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n{}\n===\n",
+		"<ul>\n<li>\n<a href=\"#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">"
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</a>\n"
+		"</li>\n<li>\n<a href=\"#\"></a>\n</li>\n</ul>\n");
+	toc("## ##\n", "<ul>\n<li>\n<ul>\n<li>\n<a href=\"#\"></a>\n</li>\n</ul>\n</li>\n</ul>\n");
+}
+
+static void
 test_attributes(void)
 {
 	const unsigned int ext = HOEDOWN_EXT_SPECIAL_ATTRIBUTE;
@@ -107,11 +159,23 @@ test_attributes(void)
 	render(hoedown_html_renderer_new(0, 0), "# h {} .c}\n", "<h1 class=\"c\">h</h1>\n", NULL, ext, '}');
 }
 
+static void
+test_blocks(void)
+{
+	html("# foo \\#\n", "<h1>foo #</h1>\n", 0, 0);
+	html("# foo ##\n", "<h1>foo</h1>\n", 0, 0);
+	html("# foo \\###\n", "<h1>foo ###</h1>\n", 0, 0);
+	html("# foo \\### {#id}\n", "<h1 id=\"id\">foo ###</h1>\n", HOEDOWN_EXT_SPECIAL_ATTRIBUTE, 0);
+}
+
 int
 main(void)
 {
 	test_extension_flags();
+	test_header_ids();
+	test_toc();
 	test_attributes();
+	test_blocks();
 
 	if (failures) {
 		printf("%d failed\n", failures);

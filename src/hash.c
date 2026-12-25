@@ -21,15 +21,6 @@ hoedown_hash_strndup(const char* str, size_t n)
     return NULL;
 }
 
-static char *
-hoedown_hash_strdup(const char* str)
-{
-    if (str) {
-        return hoedown_hash_strndup(str, strlen(str));
-    }
-    return NULL;
-}
-
 static unsigned int
 hoedown_hash_fnv(const char *key, const char *max, size_t limit)
 {
@@ -109,11 +100,7 @@ hoedown_hash_item_push(hoedown_hash_item *item, const char *key, size_t key_len,
         entry = item;
     }
 
-    if (key_len > 0) {
-        entry->key = hoedown_hash_strndup(key, key_len);
-    } else {
-        entry->key = hoedown_hash_strdup(key);
-    }
+    entry->key = hoedown_hash_strndup(key, key_len);
     entry->value = value;
     entry->destruct = destruct;
 
@@ -216,7 +203,8 @@ hoedown_hash_find(hoedown_hash *hash, char *key, size_t key_len)
     if (hash->items[h]) {
         hoedown_hash_item *item = hash->items[h];
         while (item != NULL) {
-            if (item->key && strncmp(item->key, key, key_len) == 0) {
+            if (item->key && strlen(item->key) == key_len &&
+                memcmp(item->key, key, key_len) == 0) {
                 return item->value;
             }
             item = item->next;
