@@ -136,6 +136,7 @@ struct hoedown_document {
 	hoedown_extensions ext_flags;
 	size_t max_nesting;
 	int in_link_body;
+	size_t span_consumed;	/* bytes of the current span handled by earlier triggers */
 
 	/* extra information provided to callbacks */
 	const hoedown_buffer *link_id;
@@ -474,7 +475,8 @@ script_tag_length(uint8_t *data, size_t size)
 		++i;
 	}
 
-	if (i >= size) return i;
+	/* no closing ?> */
+	if (i >= size) return 0;
 
 	return i + 1;
 }
@@ -554,7 +556,14 @@ tag_length(uint8_t *data, size_t size, hoedown_autolink_type *autolink, int scri
 	}
 
 	/* looking for something looking like a tag end */
-	while (i < size && data[i] != '>') i++;
+	for (; i < size && data[i] != '>'; i++) {
+		/* a quoted attribute value may contain '>' */
+		if (data[i] == '=' && i + 1 < size && (data[i + 1] == '"' || data[i + 1] == '\'')) {
+			const uint8_t *quote = memchr(data + i + 2, data[i + 1], size - i - 2);
+			if (quote)
+				i = quote - data;
+		}
+	}
 	if (i >= size) return 0;
 	return i + 1;
 }
@@ -617,6 +626,7 @@ parse_inline(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t si
 				consumed = i;
 			}
 		} else {
+			doc->span_consumed = consumed;
 			end = markdown_char_ptrs[ (int)active_char[data[end]] ](ob, doc, data + i, i - consumed, size - i);
 			if (!end) /* no action from the callback */
 				end = i + 1;
@@ -627,6 +637,30 @@ parse_inline(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t si
 			}
 		}
 	}
+}
+
+/* is_escaped • returns whether special char at data[loc] is escaped by '\\' */
+static int
+is_escaped(const uint8_t *data, size_t loc)
+{
+	size_t i = loc;
+	while (i >= 1 && data[i - 1] == '\\')
+		i--;
+
+	/* odd numbers of backslashes escapes data[loc] */
+	return (loc - i) % 2;
+}
+
+/* strip_closing_hashes • returns the end of a header without the '#' sequence
+ * closing it. An escaped '#' makes the whole sequence part of the text. */
+static size_t
+strip_closing_hashes(uint8_t *data, size_t end)
+{
+	size_t i = end;
+	while (i && data[i - 1] == '#')
+		i--;
+
+	return is_escaped(data, i) ? end : i;
 }
 
 /* parse_inline_attributes • parses inline attributes, returning the end position of the
@@ -647,6 +681,7 @@ static size_t parse_inline_attributes(uint8_t *data, size_t size, struct hoedown
 		return 0;
 	}
 
+	i = attr_start;
 	while (i < size) {
 		/* ignore escaped characters */
 		if (data[i] == '\\') {
@@ -678,29 +713,32 @@ static size_t parse_attributes(uint8_t *data, size_t size, struct hoedown_buffer
 	}
 	len = i;
 
+	/* spaces after the block are only dropped along with it */
+	while (i && (data[i-1] == '\n' || data[i-1] == ' ')) {
+		i--;
+	}
+
 	if (i && data[i-1] == '}') {
+		end = i - 1;
 		do {
 			i--;
 		} while (i && data[i] != '{');
 
 		begin = i + 1;
-		end = len - 1;
 		while (i && data[i-1] == ' ') {
 			i--;
 		}
 	}
 
 	if (is_header && i && data[i-1] == '#') {
-		while (i && data[i-1] == '#') {
-			i--;
-		}
+		i = strip_closing_hashes(data, i);
 		while (i && data[i-1] == ' ') {
 			i--;
 		}
 	}
 
 	if (begin && end && data[begin-1] == '{' && data[end] == '}') {
-		if (begin >=2 && data[begin-2] == '\\' && data[end-1] == '\\') {
+		if (is_escaped(data, begin - 1) || is_escaped(data, end)) {
 			return len;
 		}
 
@@ -736,7 +774,7 @@ static size_t parse_attributes(uint8_t *data, size_t size, struct hoedown_buffer
 			if (attr) {
 				len = parse_attributes(data, len, attr, NULL, "", is_header, attr_activation);
 			}
-		} else if (attr && (!attr_activation || attr_activation == data[begin])) {
+		} else if (attr && (!attr_activation || (begin < end && attr_activation == data[begin]))) {
 			if (attr->size) {
 				hoedown_buffer_reset(attr);
 			}
@@ -749,18 +787,6 @@ static size_t parse_attributes(uint8_t *data, size_t size, struct hoedown_buffer
 	}
 
 	return len;
-}
-
-/* is_escaped • returns whether special char at data[loc] is escaped by '\\' */
-static int
-is_escaped(uint8_t *data, size_t loc)
-{
-	size_t i = loc;
-	while (i >= 1 && data[i - 1] == '\\')
-		i--;
-
-	/* odd numbers of backslashes escapes data[loc] */
-	return (loc - i) % 2;
 }
 
 /* is_backslashed • returns whether special char at data[loc] is preceded by '\\', a stricter interpretation of escaping than is_escaped. */
@@ -1036,8 +1062,11 @@ parse_math(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offs
 	/* if this is a $$ and MATH_EXPLICIT is not active,
 	 * guess whether displaymode should be enabled from the context */
 	i += delimsz;
-	if (delimsz == 2 && !(doc->ext_flags & HOEDOWN_EXT_MATH_EXPLICIT))
+	if (delimsz == 2 && !(doc->ext_flags & HOEDOWN_EXT_MATH_EXPLICIT)) {
+		/* offset only goes back to the end of the previous trigger */
+		offset += doc->span_consumed;
 		displaymode = is_empty_all(data - offset, offset) && is_empty_all(data + i, size - i);
+	}
 
 	/* call callback */
 	if (doc->md.math(ob, &text, displaymode, &doc->data))
@@ -1241,6 +1270,7 @@ char_escape(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t off
 			doc->md.normal_text(ob, &work, &doc->data);
 		}
 		else hoedown_buffer_putc(ob, data[0]);
+		return 1;
 	}
 
 	return 2;
@@ -1251,16 +1281,17 @@ char_escape(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t off
 static size_t
 char_entity(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offset, size_t size)
 {
-	size_t end = 1;
+	size_t end = 1, name;
 	hoedown_buffer work = { 0, 0, 0, 0, NULL, NULL, NULL };
 
 	if (end < size && data[end] == '#')
 		end++;
 
+	name = end;
 	while (end < size && isalnum(data[end]))
 		end++;
 
-	if (end < size && data[end] == ';')
+	if (end > name && end < size && data[end] == ';')
 		end++; /* real entity */
 	else
 		return 0; /* lone '&' */
@@ -1289,6 +1320,10 @@ char_langle_tag(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 
 	if (end > 2) {
 		if (doc->md.autolink && altype != HOEDOWN_AUTOLINK_NONE) {
+			/* links can't be nested */
+			if (doc->in_link_body)
+				return 0;
+
 			hoedown_buffer *u_link = newbuf(doc, BUFFER_SPAN);
 			work.data = data + 1;
 			work.size = end - 2;
@@ -1444,12 +1479,14 @@ char_link(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
 
 		fr = find_footnote_ref(&doc->footnotes_found, id.data, id.size);
 
-		/* mark footnote used */
-		if (fr && !fr->is_used) {
-			if(!add_footnote_ref(&doc->footnotes_used, fr))
-				goto cleanup;
-			fr->is_used = 1;
-			fr->num = doc->footnotes_used.count;
+		if (fr) {
+			/* mark footnote used */
+			if (!fr->is_used) {
+				if(!add_footnote_ref(&doc->footnotes_used, fr))
+					goto cleanup;
+				fr->is_used = 1;
+				fr->num = doc->footnotes_used.count;
+			}
 
 			/* render */
 			if (doc->md.footnote_ref) {
@@ -1618,9 +1655,10 @@ char_link(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
 		} else {
 			/* disable autolinking when parsing inline the
 			 * content of a link */
+			int in_link_body = doc->in_link_body;
 			doc->in_link_body = 1;
 			parse_inline(content, doc, data + 1, txt_e - 1);
-			doc->in_link_body = 0;
+			doc->in_link_body = in_link_body;
 		}
 	}
 
@@ -1714,7 +1752,8 @@ char_superscript(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_
 		sup_start = 2;
 		sup_len = find_emph_char(data + 2, size - 2, ')') + 2;
 
-		if (sup_len == size)
+		/* no closing parenthesis */
+		if (sup_len == size || data[sup_len] != ')')
 			return 0;
 	} else {
 		sup_start = sup_len = 1;
@@ -1916,8 +1955,11 @@ is_atxheader(hoedown_document *doc, uint8_t *data, size_t size)
 			if (begin > 0 && !is_empty_all(data + level, begin)) {
 				return 1;
 			}
-			/* check for special attributes after the # */
-			return !parse_inline_attributes(data + level + begin, len - begin, NULL, doc->attr_activation);
+			/* check for special attributes after the #, with nothing behind them */
+			begin += level;
+			len += level;
+			level = parse_inline_attributes(data + begin, len - begin, NULL, doc->attr_activation);
+			return !level || !is_empty_all(data + begin + level, len - begin - level);
 		}
 	}
 
@@ -2221,13 +2263,11 @@ parse_paragraph(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	if (!level) {
 		hoedown_buffer *attr = newbuf(doc, BUFFER_ATTRIBUTE);
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-			parse_attributes(work.data, work.size, NULL, attr, "paragraph", 1, doc->attr_activation);
+			size_t len = parse_attributes(work.data, work.size, NULL, attr, "paragraph", 0, doc->attr_activation);
 			if (attr->size > 0) {
-				/* remove the length of the attribute from the work size - the 12 comes
-				* from the leading space (1), the paragraph (9), the @ symbol (1), and
-				* the {} (2) (any extra spaces in the attribute are included inside
-				* the attribute) */
-				work.size -= attr->size + 12;
+				work.size = len;
+				while (work.size && _isspace(data[work.size - 1]))
+					work.size--;
 			}
 		}
 
@@ -2273,8 +2313,10 @@ parse_paragraph(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 
 		len = work.size;
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-			len = parse_attributes(work.data, work.size, attr_work, NULL, "", 1, doc->attr_activation);
+			len = parse_attributes(work.data, work.size, attr_work, NULL, "", 0, doc->attr_activation);
 		}
+		while (len && work.data[len - 1] == ' ')
+			len--;
 
 		parse_inline(header_work, doc, work.data, len);
 
@@ -2402,25 +2444,26 @@ parse_listitem(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t 
 	hoedown_buffer *attr = 0;
 	size_t beg = 0, end, pre, sublist = 0, orgpre = 0, i, len, fence_pre = 0;
 	int in_empty = 0, has_inside_empty = 0, in_fence = 0;
-	uint8_t ul_item_char = '*';
+	uint8_t ul_item_char = 0;
 	hoedown_buffer *ol_numeral = NULL;
 
 	/* keeping track of the first indentation prefix */
 	while (orgpre < 3 && orgpre < size && data[orgpre] == ' ')
 		orgpre++;
 
-	beg = prefix_uli(data, size);
-	if (beg) ul_item_char = data[beg - 2];
-	if (!beg) {
-		beg = prefix_oli(data, size);
-		if (beg) {
-			ol_numeral = hoedown_buffer_new(1024);
-			/* -2 to eliminate the trailing ". " */
-			hoedown_buffer_put(ol_numeral, data, beg - 2);
-		}
-		if (*flags & HOEDOWN_LIST_DEFINITION) {
-			beg = prefix_dt(data, size);
-			if (beg) ul_item_char = data[beg - 2];
+	if (*flags & HOEDOWN_LIST_DEFINITION) {
+		beg = prefix_dt(data, size);
+		if (beg) ul_item_char = data[beg - 2];
+	} else {
+		beg = prefix_uli(data, size);
+		if (beg) ul_item_char = data[beg - 2];
+		if (!beg) {
+			beg = prefix_oli(data, size);
+			if (beg) {
+				ol_numeral = hoedown_buffer_new(1024);
+				/* -2 to eliminate the trailing ". " */
+				hoedown_buffer_put(ol_numeral, data, beg - 2);
+			}
 		}
 	}
 
@@ -2517,7 +2560,7 @@ parse_listitem(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t 
 			if (pre <= orgpre) {
 				/* if the following item has different list type, we end this list */
 				if (in_empty && (
-					((*flags & HOEDOWN_LIST_ORDERED) && has_next_uli) ||
+					((*flags & (HOEDOWN_LIST_ORDERED | HOEDOWN_LIST_DEFINITION)) && has_next_uli) ||
 					(!(*flags & HOEDOWN_LIST_ORDERED) && has_next_oli))) {
 					*flags |= HOEDOWN_LI_END;
 					has_inside_empty = 0;
@@ -2652,7 +2695,7 @@ parse_definition(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_
 		attr_work = newbuf(doc, BUFFER_ATTRIBUTE);
 
 		if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-			len = parse_attributes(data + j, len, attr_work, NULL, "", 1, doc->attr_activation);
+			len = parse_attributes(data + j, len, attr_work, NULL, "", 0, doc->attr_activation);
 		}
 
 		parse_inline(work, doc, data + j, len);
@@ -2734,8 +2777,10 @@ parse_atxheader(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	for (end = i; end < size && data[end] != '\n'; end++);
 	skip = end;
 
-	while (end && data[end - 1] == '#')
+	while (end && data[end - 1] == ' ')
 		end--;
+
+	end = strip_closing_hashes(data, end);
 
 	while (end && data[end - 1] == ' ')
 		end--;
@@ -2760,8 +2805,10 @@ parse_atxheader(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 
 		popbuf(doc, BUFFER_SPAN);
 		popbuf(doc, BUFFER_ATTRIBUTE);
-	} else {
+	} else if (doc->md.header) {
+		doc->header_type = HOEDOWN_HEADER_ATX;
 		doc->md.header(ob, NULL, NULL, (int)level, &doc->data);
+		doc->header_type = HOEDOWN_HEADER_NONE;
 	}
 
 	return skip;
@@ -2885,6 +2932,45 @@ htmlblock_find_end_strict(
 	return i;
 }
 
+/* parse_metablock • extracts the text of a <!--*..*--> block to the meta buffer */
+static size_t
+parse_metablock(hoedown_document *doc, uint8_t *data, size_t size)
+{
+	size_t i = 7, j, org, end;
+
+	if (size < 8 || memcmp(data, "<!--*", 5) != 0)
+		return 0;
+
+	while (i < size && !(data[i - 2] == '-' && data[i - 1] == '-' && data[i] == '>'))
+		i++;
+
+	if (i >= size || data[i - 3] != '*')
+		return 0;
+
+	end = i - 3;
+	i++;
+
+	if (i >= size || (j = is_empty(data + i, size - i)) == 0)
+		return 0;
+
+	/* drop what separates the markers from the text */
+	while (end > 5 && data[end - 1] == ' ')
+		end--;
+	while (end > 5 && data[end - 1] == '\n')
+		end--;
+
+	org = 5;
+	while (org < end && data[org] == '\n')
+		org++;
+
+	if (org < end) {
+		hoedown_buffer_put(doc->meta, data + org, end - org);
+		hoedown_buffer_putc(doc->meta, '\n');
+	}
+
+	return (i + j > size) ? size : i + j;
+}
+
 /* parse_htmlblock • parsing of inline HTML block */
 static size_t
 parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t size, int do_render)
@@ -2892,7 +2978,6 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	hoedown_buffer work = { NULL, 0, 0, 0, NULL, NULL, NULL };
 	size_t i, j = 0, tag_len, tag_end;
 	const char *curtag = NULL;
-	int meta = 0;
 
 	work.data = data;
 
@@ -2918,16 +3003,8 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 		if (size > 5 && data[1] == '!' && data[2] == '-' && data[3] == '-') {
 			i = 5;
 
-			if (data[4] == '*') {
-				meta++;
-			}
-
 			while (i < size && !(data[i - 2] == '-' && data[i - 1] == '-' && data[i] == '>'))
 				i++;
-
-			if (data[i - 3] == '*') {
-				meta++;
-			}
 
 			i++;
 
@@ -2937,25 +3014,7 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 			if (j) {
 				work.size = (i + j > size) ? size : i + j;
 
-				if (do_render && doc->ext_flags & HOEDOWN_EXT_META_BLOCK &&
-					meta == 2 && doc->meta) {
-					size_t org, sz;
-
-					sz = work.size - 5;
-					while (sz > 0 && work.data[sz - 1] == '\n') {
-						sz--;
-					}
-
-					org = 5;
-					while (org < sz && work.data[org] == '\n') {
-						org++;
-					}
-
-					if (org < sz) {
-						hoedown_buffer_put(doc->meta, work.data + org, sz - org);
-						hoedown_buffer_putc(doc->meta, '\n');
-					}
-				} else if (do_render && doc->md.blockhtml) {
+				if (do_render && doc->md.blockhtml) {
 					doc->md.blockhtml(ob, &work, &doc->data);
 				}
 				return work.size;
@@ -2963,7 +3022,8 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 		}
 
 		/* HR, which is the only self-closing block tag considered */
-		if (size > 4 && (data[1] == 'h' || data[1] == 'H') && (data[2] == 'r' || data[2] == 'R')) {
+		if (size > 4 && (data[1] == 'h' || data[1] == 'H') && (data[2] == 'r' || data[2] == 'R') &&
+			(data[3] == '>' || data[3] == '/' || _isspace(data[3]))) {
 			i = 3;
 			while (i < size && data[i] != '>')
 				i++;
@@ -3023,6 +3083,28 @@ parse_htmlblock(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t
 	return tag_end;
 }
 
+/* trim_line • returns the end of a line without its trailing spaces */
+static size_t
+trim_line(const uint8_t *data, size_t beg, size_t end)
+{
+	while (end > beg && data[end - 1] == ' ')
+		end--;
+	return end;
+}
+
+/* skip_leading_pipe • returns the position after the optional pipe that starts
+ * a table line, or beg if there is none */
+static size_t
+skip_leading_pipe(const uint8_t *data, size_t beg, size_t size, int allow_indent)
+{
+	size_t i = beg;
+
+	while (allow_indent && i < size && i < beg + 3 && data[i] == ' ')
+		i++;
+
+	return (i < size && data[i] == '|') ? i + 1 : beg;
+}
+
 /* Common function to parse table main rows and continued rows. */
 static size_t
 parse_table_cell_line(
@@ -3036,7 +3118,8 @@ parse_table_cell_line(
 
 	pos = offset;
 
-	while (pos < size && _isspace(data[pos])) pos++;
+	/* an empty cell can end the line */
+	while (pos < size && data[pos] == ' ') pos++;
 
 	cell_start = pos;
 
@@ -3087,6 +3170,7 @@ parse_table_row(
 	size_t size,
 	size_t columns,
 	size_t rows,
+	int leading_pipe,
 	hoedown_table_flags *col_data,
 	hoedown_table_flags header_flag)
 {
@@ -3099,8 +3183,7 @@ parse_table_row(
 	row_work = newbuf(doc, BUFFER_SPAN);
 
 	/* skip optional first pipe */
-	if (i < size && data[i] == '|')
-		i++;
+	i = skip_leading_pipe(data, i, size, leading_pipe);
 
 	for (col = 0; col < columns && i < size; ++col) {
 		size_t pos, extra_rows_in_cell;
@@ -3178,10 +3261,11 @@ parse_table_header(
 	uint8_t *data,
 	size_t size,
 	size_t *columns,
-	hoedown_table_flags **column_data)
+	hoedown_table_flags **column_data,
+	int *leading_pipe)
 {
 	int pipes, rows;
-	size_t i = 0, col, header_end, under_end;
+	size_t i = 0, j, col, header_end, under_end;
 	hoedown_buffer *header_contents = 0;
 	size_t min_dashes = 3;
 
@@ -3190,40 +3274,39 @@ parse_table_header(
 		min_dashes = 1;
 	}
 
-	pipes = 0;
-	while (i < size && data[i] != '\n') {
-		if (!is_backslashed(data, i) && data[i] == '|') {
-			pipes++;
-		}
+	while (i < size && data[i] != '\n')
 		i++;
-	}
 
-	if (i == size || pipes == 0)
+	if (i == size)
 		return 0;
 
-	header_end = i;
+	header_end = trim_line(data, 0, i);
 
-	while (header_end > 0 && _isspace(data[header_end - 1]))
-		header_end--;
+	/* the attribute isn't part of the cells */
+	if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
+		header_end = parse_attributes(data, header_end, attr, NULL, "", 0, doc->attr_activation);
+		header_end = trim_line(data, 0, header_end);
+	}
 
-	if (data[0] == '|')
+	pipes = 0;
+	for (j = 0; j < header_end; j++) {
+		if (!is_backslashed(data, j) && data[j] == '|')
+			pipes++;
+	}
+
+	if (pipes == 0)
+		return 0;
+
+	/* An indented pipe can also follow an empty first cell. It only starts the
+	 * line if the header underline starts with a pipe as well. */
+	*leading_pipe = data[0] == '|' ||
+		skip_leading_pipe(data, i + 1, size, 1) != i + 1;
+
+	if (skip_leading_pipe(data, 0, header_end, *leading_pipe) != 0)
 		pipes--;
 
 	if (header_end && data[header_end - 1] == '|' && !is_backslashed(data, header_end - 1))
 		pipes--;
-
-	if (doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) {
-		size_t n = parse_attributes(data, header_end, attr, NULL, "", 1, doc->attr_activation);
-		/* n == header_end when no attribute is found */
-		if (n != header_end) {
-			while (n > 0 && _isspace(data[n - 1]))
-				n--;
-			if (attr->size && n && data[n - 1] == '|' && !is_backslashed(data, n - 1))
-				pipes--;
-
-			header_end = n + 1;
-		}
-	}
 
 	if (pipes < 0)
 		return 0;
@@ -3246,8 +3329,10 @@ parse_table_header(
 	rows = 1;
 	if ((doc->ext_flags & HOEDOWN_EXT_MULTILINE_TABLES) != 0) {
 		while (i < size) {
-			size_t j = i + 1;
+			size_t line_end;
 			int colons = 0;
+
+			j = i + 1;
 
 			/* Require that the continuation line starts with a colon */
 			if (j >= size || data[j] != ':') break;
@@ -3267,7 +3352,8 @@ parse_table_header(
 			}
 
 			/* Allow a trailing colon to match the pipe counting behavior above */
-			if (!is_backslashed(data, j - 1) && data[j - 1] == ':')
+			line_end = trim_line(data, i + 1, j);
+			if (!is_backslashed(data, line_end - 1) && data[line_end - 1] == ':')
 				colons--;
 
 			if (colons != pipes) break;
@@ -3285,9 +3371,7 @@ parse_table_header(
 	}
 
 	/* Parse the header underline */
-	i++;
-	if (i < size && data[i] == '|')
-		i++;
+	i = skip_leading_pipe(data, i + 1, size, *leading_pipe);
 
 	under_end = i;
 	while (under_end < size && data[under_end] != '\n')
@@ -3337,6 +3421,7 @@ parse_table_header(
 		header_contents->size,
 		*columns,
 		rows,
+		*leading_pipe,
 		*column_data,
 		HOEDOWN_TABLE_HEADER
 	);
@@ -3362,17 +3447,18 @@ parse_table(
 	hoedown_buffer *attr_work = 0;
 
 	size_t columns;
+	int leading_pipe = 0;
 	hoedown_table_flags *col_data = NULL;
 
 	work = newbuf(doc, BUFFER_BLOCK);
 	header_work = newbuf(doc, BUFFER_SPAN);
 	body_work = newbuf(doc, BUFFER_BLOCK);
 	attr_work = newbuf(doc, BUFFER_ATTRIBUTE);
-	i = parse_table_header(header_work, attr_work, doc, data, size, &columns, &col_data);
+	i = parse_table_header(header_work, attr_work, doc, data, size, &columns, &col_data, &leading_pipe);
 	if (i > 0) {
 
 		while (i < size) {
-			size_t row_start;
+			size_t row_start, line_end, first_cell;
 			size_t pipes = 0;
 			size_t rows = 1;
 
@@ -3389,11 +3475,13 @@ parse_table(
 			}
 
 			/* Don't count a leading pipe. */
-			if (data[row_start] == '|')
+			first_cell = skip_leading_pipe(data, row_start, i, leading_pipe);
+			if (first_cell != row_start)
 				pipes--;
 
-			/* Don't count a trailing pipe. */
-			if (data[i - 1] == '|' && !is_backslashed(data, i - 1))
+			/* Don't count a trailing pipe, unless it is also the leading one. */
+			line_end = trim_line(data, row_start, i);
+			if (line_end > first_cell && data[line_end - 1] == '|' && !is_backslashed(data, line_end - 1))
 				pipes--;
 
 			/* If the multiline table extension is enabled, check the next
@@ -3418,7 +3506,8 @@ parse_table(
 					}
 
 					/* Don't count a trailing colon for comparison to pipes. */
-					if (!is_backslashed(data, j - 1) && data[j - 1] == ':')
+					line_end = trim_line(data, i + 1, j);
+					if (!is_backslashed(data, line_end - 1) && data[line_end - 1] == ':')
 						colons--;
 
 					/* Hoedown allows table rows where the number of cells is different
@@ -3439,6 +3528,7 @@ parse_table(
 				i - row_start,
 				columns,
 				rows,
+				leading_pipe,
 				col_data, 0
 			);
 
@@ -3454,8 +3544,7 @@ parse_table(
 					next_line_end++;
 
 				/* Skip leading pipe, if any. */
-				if (j < next_line_end && data[j] == '|')
-					j++;
+				j = skip_leading_pipe(data, j, next_line_end, leading_pipe);
 
 				/* Ensure that there are at least columns pipe/plus separated
 				   runs of dashes, each at least 3 long. The pipes may be
@@ -3592,6 +3681,10 @@ parse_block(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t siz
 				(i = parse_userblock(ob, doc, txt_data, end)) != 0)
 			beg += i;
 
+		else if ((doc->ext_flags & HOEDOWN_EXT_META_BLOCK) && doc->meta &&
+				(i = parse_metablock(doc, txt_data, end)) != 0)
+			beg += i;
+
 		else if (data[beg] == '<' && doc->md.blockhtml &&
 				(i = parse_htmlblock(ob, doc, txt_data, end, 1)) != 0)
 			beg += i;
@@ -3600,11 +3693,17 @@ parse_block(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t siz
 			beg += i;
 
 		else if (is_hrule(txt_data, end)) {
+			uint8_t hrule_char;
+
+			while (data[beg] == ' ')
+				beg++;
+			hrule_char = data[beg];
+
 			while (beg < size && data[beg] != '\n')
 				beg++;
 
 			if (doc->md.hrule) {
-				doc->hrule_char = data[beg - 1];
+				doc->hrule_char = hrule_char;
 				doc->md.hrule(ob, &doc->data);
 				doc->hrule_char = 0;
 			}
@@ -3794,7 +3893,7 @@ is_html_comment(const uint8_t *data, size_t beg, size_t end, size_t *last)
 
 	if (beg + i < end && (data[beg + i] == '\n' || data[beg + i] == '\r')) {
 		i++;
-		if (beg + i < end && data[beg + i] == '\r' && data[beg + i - 1] == '\n') i++;
+		if (beg + i < end && data[beg + i] == '\n' && data[beg + i - 1] == '\r') i++;
 	}
 
 	if (last)
@@ -3803,12 +3902,47 @@ is_html_comment(const uint8_t *data, size_t beg, size_t end, size_t *last)
 	return 1;
 }
 
+/* is_blank • whether a char of the original document is a space or a tab */
+static int
+is_blank(uint8_t c)
+{
+	return c == ' ' || c == '\t';
+}
+
+/* ref_attribute • finds the special attribute that ends a reference, returning
+ * the position of its '{' or 0. *beg and *end are set to the text inside it. */
+static size_t
+ref_attribute(const uint8_t *data, size_t *beg, size_t *end, uint8_t attr_activation)
+{
+	size_t i = *beg, last = *end - 1, start;
+
+	if (last <= i || data[last] != '}' || is_escaped(data, last))
+		return 0;
+
+	while (i < last && (data[i] != '{' || is_escaped(data, i)))
+		i++;
+	if (i == last)
+		return 0;
+
+	start = i + 1;
+	if (attr_activation) {
+		if (start == last || data[start] != attr_activation)
+			return 0;
+		start++;
+	}
+
+	*beg = start;
+	*end = last;
+	return i;
+}
+
 /* is_ref • returns whether a line is a reference or not */
 static int
-is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs)
+is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs, int special_attribute, uint8_t attr_activation)
 {
 /*	int n; */
-	size_t i = 0;
+	size_t i = 0, eol;
+	int in_brackets;
 	size_t id_offset, id_end;
 	size_t link_offset, link_end;
 	size_t title_offset, title_end;
@@ -3836,47 +3970,60 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 	i++;
 	if (i >= end || data[i] != ':') return 0;
 	i++;
-	while (i < end && data[i] == ' ') i++;
+	while (i < end && is_blank(data[i])) i++;
 	if (i < end && (data[i] == '\n' || data[i] == '\r')) {
 		i++;
-		if (i < end && data[i] == '\r' && data[i - 1] == '\n') i++; }
-	while (i < end && data[i] == ' ') i++;
+		if (i < end && data[i] == '\n' && data[i - 1] == '\r') i++; }
+	while (i < end && is_blank(data[i])) i++;
 	if (i >= end) return 0;
 
 	/* link: spacing-free sequence, optionally between angle brackets */
-	if (data[i] == '<')
+	in_brackets = data[i] == '<';
+	if (in_brackets)
 		i++;
 
 	link_offset = i;
 
-	while (i < end && data[i] != ' ' && data[i] != '\n' && data[i] != '\r')
+	while (i < end && !is_blank(data[i]) && data[i] != '\n' && data[i] != '\r')
 		i++;
 
-	if (data[i - 1] == '>') link_end = i - 1;
+	if (in_brackets && data[i - 1] == '>') link_end = i - 1;
 	else link_end = i;
 
-	/* optional spacer: (space | tab)* (newline | '\'' | '"' | '(' ) */
-	while (i < end && data[i] == ' ') i++;
+	/* optional spacer: (space | tab)* (newline | '\'' | '"' | '(' | '{' ) */
+	while (i < end && is_blank(data[i])) i++;
+
+	/* special attribute without a title, up to the end of the line */
+	if (special_attribute && i < end && data[i] == '{') {
+		attr_offset = i;
+		while (i < end && data[i] != '\n' && data[i] != '\r') i++;
+		attr_end = i;
+		while (is_blank(data[attr_end - 1])) attr_end--;
+		if (!ref_attribute(data, &attr_offset, &attr_end, attr_activation))
+			return 0;
+	}
+
 	if (i < end && data[i] != '\n' && data[i] != '\r'
 			&& data[i] != '\'' && data[i] != '"' && data[i] != '(')
 		return 0;
 	line_end = 0;
 	/* computing end-of-line */
 	if (i >= end || data[i] == '\r' || data[i] == '\n') line_end = i;
-	if (i + 1 < end && data[i] == '\n' && data[i + 1] == '\r')
+	if (i + 1 < end && data[i] == '\r' && data[i + 1] == '\n')
 		line_end = i + 1;
 
 	/* optional (space|tab)* spacer after a newline */
 	if (line_end) {
 		i = line_end + 1;
-		while (i < end && data[i] == ' ') i++; }
+		while (i < end && is_blank(data[i])) i++; }
 
 	/* optional title: any non-newline sequence enclosed in '"()
 					alone on its line */
 	title_offset = title_end = 0;
-	if (i + 1 < end
+	if (!attr_end && i + 1 < end
 	&& (data[i] == '\'' || data[i] == '"' || data[i] == '(')) {
 		char d = data[i++];
+		if (d == '(') d = ')';
 		title_offset = i;
 
 		/* looking for end of tile */
@@ -3893,19 +4040,27 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 				i++;
 			}
 
+			/* spaces at the end of the line aren't part of anything */
+			eol = i;
+			while (is_blank(data[eol-1])) {
+				eol--;
+			}
+
 			/* looking for attribute */
-			if (data[i-1] == '}' &&
-				memchr(&data[attr_offset], '{', i - attr_offset)) {
-				while (attr_offset < i && data[attr_offset] != '{') {
-					++attr_offset;
+			attr_end = eol;
+			if ((d != ')' || special_attribute) &&
+				(title_end = ref_attribute(data, &attr_offset, &attr_end, attr_activation)) != 0) {
+				/* the title can contain its delimiter */
+				while (data[title_end] != d) {
+					title_end--;
 				}
-				++attr_offset;
-				attr_end = i - 1;
 			} else {
-				if (data[i-1] == d) {
-					title_end = i - 1;
+				if (data[eol-1] == d) {
+					title_end = eol - 1;
+				} else if (d == ')') {
+					return 0; /* text after the title */
 				} else {
-					title_end = i;
+					title_end = eol;
 				}
 				attr_offset = 0;
 				attr_end = 0;
@@ -3920,19 +4075,19 @@ is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_re
 			while (i < end && data[i] != '\n' && data[i] != '\r') {
 				i++;
 			}
-			if (i + 1 < end && data[i] == '\n' && data[i + 1] == '\r') {
-				title_end = i + 1;
-			} else {
-				title_end = i;
+			title_end = i;
+			eol = i;
+			if (i + 1 < end && data[i] == '\r' && data[i + 1] == '\n') {
+				eol = i + 1;
 			}
 			/* stepping back */
 			i -= 1;
-			while (i > title_offset && data[i] == ' ') {
+			while (i > title_offset && is_blank(data[i])) {
 				i -= 1;
 			}
 			if (i > title_offset &&
 				(data[i] == '\'' || data[i] == '"' || data[i] == ')')) {
-				line_end = title_end;
+				line_end = eol;
 				title_end = i;
 			}
 		}
@@ -4145,13 +4300,18 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 			while (i < (end - beg) && beg + i < size) {
 				if (data[beg + i] == '\t' && (data[beg + i] & 0xc0) != 0x80) {
 					hoedown_buffer_put(text, (uint8_t*)"    ", 4);
+				} else if (data[beg + i] == '\r') {
+					/* add one \n per newline */
+					if (beg + i + 1 >= size || data[beg + i + 1] != '\n')
+						hoedown_buffer_putc(text, '\n');
 				} else {
 					hoedown_buffer_putc(text, data[beg + i]);
 				}
 				i++;
 			}
 			beg = end;
-		} else if (is_ref(data, beg, size, &end, doc->refs)) {
+		} else if (is_ref(data, beg, size, &end, doc->refs,
+				(doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) != 0, doc->attr_activation)) {
 			if (doc->md.ref) {
 				hoedown_buffer original = { NULL, 0, 0, 0, NULL, NULL, NULL };
 				original.data = (uint8_t*) (data + beg);

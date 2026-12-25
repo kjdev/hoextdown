@@ -61,6 +61,12 @@ struct hoedown_html_renderer_state {
 
 	/* extra callbacks */
 	void (*link_attributes)(hoedown_buffer *ob, const hoedown_buffer *url, const hoedown_renderer_data *data);
+
+	/* number of the last footnote that was referenced for the first time */
+	unsigned int last_footnote;
+
+	/* buffer the table of contents is written to */
+	const hoedown_buffer *toc_output;
 };
 typedef struct hoedown_html_renderer_state hoedown_html_renderer_state;
 

@@ -17,8 +17,10 @@
 #define USE_RADIO_LIST(opt) (opt->flags & HOEDOWN_HTML_USE_RADIO_LIST)
 
 #define RADIO_NAME_PREFIX "radio-list-"
-#define RADIO_NAME_THUNK RADIO_NAME_PREFIX "00000000"
-#define RADIO_NAME_THUNK_LEN (sizeof(RADIO_NAME_THUNK) - 1)
+/* The quotes are escaped in text, so this only matches generated inputs. */
+#define RADIO_INPUT_PREFIX "type=\"radio\" name=\"" RADIO_NAME_PREFIX
+#define RADIO_INPUT_THUNK RADIO_INPUT_PREFIX "00000000\""
+#define RADIO_INPUT_THUNK_LEN (sizeof(RADIO_INPUT_THUNK) - 1)
 
 hoedown_html_tag
 hoedown_html_is_tag(const uint8_t *data, size_t size, const char *tagname)
@@ -40,7 +42,7 @@ hoedown_html_is_tag(const uint8_t *data, size_t size, const char *tagname)
 		if (*tagname == 0)
 			break;
 
-		if (data[i] != *tagname)
+		if (tolower(data[i]) != tolower((uint8_t)*tagname))
 			return HOEDOWN_HTML_TAG_NONE;
 	}
 
@@ -66,13 +68,20 @@ static void escape_href(hoedown_buffer *ob, const uint8_t *source, size_t length
 /********************
  * GENERIC RENDERER *
  ********************/
-static int
-rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, const hoedown_renderer_data *data)
+typedef enum {
+	ATTRIBUTE_NONE,	/* no attributes left */
+	ATTRIBUTE_ID,	/* #id or id=val */
+	ATTRIBUTE_CLASS,	/* .cls or class=val */
+	ATTRIBUTE_OTHER	/* key=val */
+} attribute_type;
+
+/* next_attribute • scans the next attribute with a value, starting at *pos.
+ * key and val point into buf; key is only set for ATTRIBUTE_OTHER. */
+static attribute_type
+next_attribute(const uint8_t *buf, size_t size, size_t *pos, hoedown_buffer *key, hoedown_buffer *val)
 {
 	/* i keeps track of how much we've parsed so far. */
-	size_t i = 0;
-	int rendered_id = 0;
-	int must_free_class = 0;
+	size_t i = *pos;
 
 	while (i < size) {
 		/* An attribute can come in a variety of shapes:
@@ -83,8 +92,7 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 		 * We look for each case and set the key and val variables. We ignore text
 		 * that does not match the patterns above (e.g., single words).
 		 * */
-		int is_id = 0;
-		int is_class = 0;
+		attribute_type type = ATTRIBUTE_OTHER;
 		size_t key_start = 0, key_end = 0, val_start = 0, val_end = 0;
 
 		/* Skip to the first non-space character */
@@ -93,14 +101,14 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 
 		if (buf[i] == '#') {
 			/* #id */
-			is_id = 1;
+			type = ATTRIBUTE_ID;
 			++i;
 		} else if (buf[i] == '.') {
 			/* .cls */
-			is_class = 1;
+			type = ATTRIBUTE_CLASS;
 			++i;
 		}
-		if (is_id || is_class) {
+		if (type != ATTRIBUTE_OTHER) {
 			val_start = i;
 			for (val_end = val_start; val_end < size && buf[val_end] != ' '; ++val_end) {}
 			i = val_end;
@@ -112,10 +120,10 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 			if (i >= size) break;
 			++i;
 			if (buf[key_end] != '=') continue;
-			if (strncasecmp((char *)buf + key_start, "id", key_end - key_start) == 0) {
-				is_id = 1;
-			} else if (strncasecmp((char *)buf + key_start, "class", key_end - key_start) == 0) {
-				is_class = 1;
+			if (key_end - key_start == 2 && strncasecmp((char *)buf + key_start, "id", 2) == 0) {
+				type = ATTRIBUTE_ID;
+			} else if (key_end - key_start == 5 && strncasecmp((char *)buf + key_start, "class", 5) == 0) {
+				type = ATTRIBUTE_CLASS;
 			}
 
 			val_start = i;
@@ -133,28 +141,50 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 			}
 		}
 
-		/* Now that we found our keys and values, let's render the attribute. */
-		if (is_id) {
+		if (type == ATTRIBUTE_OTHER ? key_end == key_start : val_end == val_start)
+			continue;
+
+		key->data = (uint8_t *)buf + key_start;
+		key->size = key_end - key_start;
+		val->data = (uint8_t *)buf + val_start;
+		val->size = val_end - val_start;
+		*pos = i;
+		return type;
+	}
+
+	*pos = size;
+	return ATTRIBUTE_NONE;
+}
+
+static int
+rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, const hoedown_renderer_data *data)
+{
+	hoedown_buffer key = { 0, 0, 0, 0, NULL, NULL, NULL };
+	hoedown_buffer val = { 0, 0, 0, 0, NULL, NULL, NULL };
+	attribute_type type;
+	size_t i = 0;
+	int rendered_id = 0;
+	int must_free_class = 0;
+
+	while ((type = next_attribute(buf, size, &i, &key, &val)) != ATTRIBUTE_NONE) {
+		if (type == ATTRIBUTE_ID) {
 			if (rendered_id) continue;
-			if (val_end == val_start) continue;
 			rendered_id = 1;
 			HOEDOWN_BUFPUTSL(ob, " id=\"");
-			escape_html(ob, buf + val_start, val_end - val_start);
+			escape_html(ob, val.data, val.size);
 			hoedown_buffer_putc(ob, '"');
-		} else if (is_class) {
-			if (val_end == val_start) continue;
+		} else if (type == ATTRIBUTE_CLASS) {
 			if (!class) {
 				class = hoedown_buffer_new(size);
 				must_free_class = 1;
 			}
-			escape_html(class, buf + val_start, val_end - val_start);
+			escape_html(class, val.data, val.size);
 			hoedown_buffer_putc(class, ' ');
 		} else {
-			if (key_end == key_start) continue;
 			hoedown_buffer_putc(ob, ' ');
-			escape_html(ob, buf + key_start, key_end - key_start);
+			escape_html(ob, key.data, key.size);
 			HOEDOWN_BUFPUTSL(ob, "=\"");
-			escape_html(ob, buf + val_start, val_end - val_start);
+			escape_html(ob, val.data, val.size);
 			hoedown_buffer_putc(ob, '"');
 		}
 	}
@@ -170,6 +200,25 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 		}
 	}
 	return 1;
+}
+
+/* attribute_id • finds the id in an attribute block, returns 0 if there is none */
+static int
+attribute_id(const hoedown_buffer *attr, hoedown_buffer *id)
+{
+	hoedown_buffer key = { 0, 0, 0, 0, NULL, NULL, NULL };
+	attribute_type type;
+	size_t i = 0;
+
+	if (!attr)
+		return 0;
+
+	while ((type = next_attribute(attr->data, attr->size, &i, &key, id)) != ATTRIBUTE_NONE) {
+		if (type == ATTRIBUTE_ID)
+			return 1;
+	}
+	id->size = 0;
+	return 0;
 }
 
 static int
@@ -198,7 +247,7 @@ rndr_autolink(hoedown_buffer *ob, const hoedown_buffer *link, hoedown_autolink_t
 	 * an actual URI, e.g. `mailto:foo@bar.com`, we don't
 	 * want to print the `mailto:` prefix
 	 */
-	if (hoedown_buffer_prefix(link, "mailto:") == 0) {
+	if (link->size >= 7 && strncasecmp((char *)link->data, "mailto:", 7) == 0) {
 		escape_html(ob, link->data + 7, link->size - 7);
 	} else {
 		escape_html(ob, link->data, link->size);
@@ -217,11 +266,14 @@ rndr_blockcode(hoedown_buffer *ob, const hoedown_buffer *text, const hoedown_buf
 	if (lang) {
 		hoedown_html_renderer_state *state = data->opaque;
 		if ((state->flags & HOEDOWN_HTML_FENCED_CODE_SCRIPT) &&
-		    lang->size > 7 && memcmp(lang->data, "script@", 7) == 0 && text) {
+		    lang->size > 7 && memcmp(lang->data, "script@", 7) == 0) {
 			HOEDOWN_BUFPUTSL(ob, "<script type=\"");
 			escape_html(ob, lang->data + 7, lang->size - 7);
-			HOEDOWN_BUFPUTSL(ob, "\">\n");
-			hoedown_buffer_put(ob, text->data, text->size);
+			hoedown_buffer_putc(ob, '"');
+			if (attr && attr->size)
+				rndr_attributes(ob, attr->data, attr->size, NULL, data);
+			HOEDOWN_BUFPUTSL(ob, ">\n");
+			if (text) hoedown_buffer_put(ob, text->data, text->size);
 			HOEDOWN_BUFPUTSL(ob, "</script>\n");
 			return;
 		}
@@ -361,10 +413,30 @@ rndr_linebreak(hoedown_buffer *ob, const hoedown_renderer_data *data)
 	return 1;
 }
 
+/* use_header_id • makes generated ids skip this one */
 static void
-rndr_header_id(hoedown_buffer *ob, const uint8_t *source, size_t length, int escape, const hoedown_renderer_data *data)
+use_header_id(const uint8_t *id, size_t length, const hoedown_renderer_data *data)
 {
-	size_t i = 0, n = 0;
+	hoedown_html_renderer_state *state = data->opaque;
+	hoedown_hash *hash = state->hash.header_id;
+	size_t *count;
+
+	if (!hash || hoedown_hash_find(hash, (char *)id, length))
+		return;
+
+	/* the last number that was added to this id */
+	count = (size_t *)malloc(sizeof(size_t));
+	if (count) {
+		*count = 0;
+		if (hoedown_hash_add(hash, (char *)id, length, (void *)count, free) != 0)
+			free(count);
+	}
+}
+
+static void
+rndr_header_id(hoedown_buffer *ob, const uint8_t *source, size_t length, const hoedown_renderer_data *data)
+{
+	size_t i = 0, start = ob->size;
 	hoedown_html_renderer_state *state = data->opaque;
 	hoedown_hash *hash = state->hash.header_id;
 
@@ -376,11 +448,7 @@ rndr_header_id(hoedown_buffer *ob, const uint8_t *source, size_t length, int esc
 		} else if (source[i] == '-' || source[i] == '_') {
 			hoedown_buffer_putc(ob, source[i]);
 		} else if (!isascii(source[i])) {
-			if (escape) {
-				hoedown_buffer_printf(ob, "%%%02X", source[i]);
-			} else {
-				hoedown_buffer_putc(ob, source[i]);
-			}
+			hoedown_buffer_putc(ob, source[i]);
 		} else if (source[i] == '&') {
 			while (i < length && source[i] != ';') {
 				++i;
@@ -394,21 +462,18 @@ rndr_header_id(hoedown_buffer *ob, const uint8_t *source, size_t length, int esc
 	}
 
 	if (hash) {
-		void *value = hoedown_hash_find(hash, (char *)source, length);
-		if (value) {
-			size_t *p = (size_t *)value;
-			++(*p);
-			n = *p;
+		size_t *count, len = ob->size - start;
+
+		count = hoedown_hash_find(hash, (char *)ob->data + start, len);
+		if (count) {
+			/* the id is taken, use the next free suffix */
+			do {
+				ob->size = start + len;
+				hoedown_buffer_printf(ob, "-%lu", (unsigned long)++(*count));
+			} while (hoedown_hash_find(hash, (char *)ob->data + start, ob->size - start));
 		}
-		if (n > 0) {
-			hoedown_buffer_printf(ob, "-%ld", n);
-		} else if (hash) {
-			size_t *p = (size_t *)malloc(sizeof(size_t));
-			if (p) {
-				*p = 0;
-				hoedown_hash_add(hash, (char *)source, length, (void *)p, free);
-			}
-		}
+
+		use_header_id(ob->data + start, ob->size - start, data);
 	}
 }
 
@@ -420,14 +485,17 @@ rndr_header(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buf
 	if (ob->size)
 		hoedown_buffer_putc(ob, '\n');
 
+	hoedown_buffer explicit_id = { 0, 0, 0, 0, NULL, NULL, NULL };
 	hoedown_buffer *merged_attr = hoedown_buffer_new(sizeof(hoedown_buffer));
 
 	if (attr && attr->size) {
 		hoedown_buffer_put(merged_attr, attr->data, attr->size);
 	}
-	if (content && content->size && ((state->flags & HOEDOWN_HTML_HEADER_ID) || (level <= state->toc_data.nesting_level))) {
+	if (attribute_id(attr, &explicit_id)) {
+		use_header_id(explicit_id.data, explicit_id.size, data);
+	} else if (content && content->size && ((state->flags & HOEDOWN_HTML_HEADER_ID) || (level <= state->toc_data.nesting_level))) {
 		hoedown_buffer_puts(merged_attr, " #");
-		rndr_header_id(merged_attr, content->data, content->size, 0, data);
+		rndr_header_id(merged_attr, content->data, content->size, data);
 	}
 
 	if (merged_attr && merged_attr->size) {
@@ -522,9 +590,9 @@ rndr_list(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffe
 		if (flags & HOEDOWN_LI_RADIO) {
 			// Rewrite the content to fill in any list ids
 			state->cur_list_id++;
-			hoedown_buffer *replace = hoedown_buffer_new(RADIO_NAME_THUNK_LEN);
-			hoedown_buffer_printf(replace, "%s%08x", RADIO_NAME_PREFIX, state->cur_list_id);
-			buffer_copy_with_replace(ob, content, RADIO_NAME_THUNK, replace);
+			hoedown_buffer *replace = hoedown_buffer_new(RADIO_INPUT_THUNK_LEN);
+			hoedown_buffer_printf(replace, "%s%08x\"", RADIO_INPUT_PREFIX, state->cur_list_id);
+			buffer_copy_with_replace(ob, content, RADIO_INPUT_THUNK, replace);
 			hoedown_buffer_free(replace);
 		} else {
 			hoedown_buffer_put(ob, content->data, content->size);
@@ -565,13 +633,19 @@ rndr_listitem(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_b
 		}
 		hoedown_buffer_putc(ob, '>');
 
+		/* Block list items are wrapped in <p> tags, which can have attributes.
+		 * Output the opening tag now, then check for a task or radio list. */
+		if ((USE_TASK_LIST(state) || USE_RADIO_LIST(state)) && is_li_tag &&
+			(*flags & HOEDOWN_LI_BLOCK) &&
+			hoedown_html_is_tag(content->data, size, "p") == HOEDOWN_HTML_TAG_OPEN) {
+			while (prefix < size && content->data[prefix] != '>')
+				prefix++;
+			if (prefix < size)
+				prefix++;
+			hoedown_buffer_put(ob, content->data, prefix);
+		}
+
 		if (USE_TASK_LIST(state) && is_li_tag && size >= 3) {
-			/* Block list items are wrapped in <p> tags. Output the opening tag now,
-			 * then check for a task list. */
-			if (*flags & HOEDOWN_LI_BLOCK) {
-				prefix = 3;
-				hoedown_buffer_put(ob, content->data, prefix);
-			}
 			if (size >= prefix + 3) {
 				if (strncmp((char *)content->data + prefix, "[ ]", 3) == 0) {
 					HOEDOWN_BUFPUTSL(ob, "<input type=\"checkbox\"");
@@ -587,18 +661,14 @@ rndr_listitem(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_b
 			}
 		}
 		if (USE_RADIO_LIST(state) && is_li_tag && size >= 3) {
-			if (*flags & HOEDOWN_LI_BLOCK) {
-				prefix = 3;
-				hoedown_buffer_put(ob, content->data, prefix);
-			}
 			if (size >= prefix + 3) {
 				if (strncmp((char *)content->data + prefix, "( )", 3) == 0) {
-					HOEDOWN_BUFPUTSL(ob, "<input type=\"radio\" name=\"" RADIO_NAME_THUNK "\"");
+					HOEDOWN_BUFPUTSL(ob, "<input " RADIO_INPUT_THUNK);
 					hoedown_buffer_puts(ob, USE_XHTML(state) ? "/>" : ">");
 					prefix += 3;
 					*flags |= HOEDOWN_LI_RADIO;
 				} else if (strncasecmp((char *)content->data + prefix, "(x)", 3) == 0) {
-					HOEDOWN_BUFPUTSL(ob, "<input checked=\"\" type=\"radio\" name=\"" RADIO_NAME_THUNK "\"");
+					HOEDOWN_BUFPUTSL(ob, "<input checked=\"\" " RADIO_INPUT_THUNK);
 					hoedown_buffer_puts(ob, USE_XHTML(state) ? "/>" : ">");
 					prefix += 3;
 					*flags |= HOEDOWN_LI_RADIO;
@@ -623,6 +693,14 @@ rndr_listitem(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_b
 	} else {
 		HOEDOWN_BUFPUTSL(ob, "</li>\n");
 	}
+}
+
+/* ends_with_linebreak • whether the last thing written is a <br> tag */
+static int
+ends_with_linebreak(const hoedown_buffer *ob)
+{
+	return (ob->size >= 4 && memcmp(ob->data + ob->size - 4, "<br>", 4) == 0) ||
+		(ob->size >= 5 && memcmp(ob->data + ob->size - 5, "<br/>", 5) == 0);
 }
 
 static void
@@ -651,10 +729,21 @@ rndr_paragraph(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 
 	if (state->flags & HOEDOWN_HTML_HARD_WRAP) {
 		size_t org;
+		int in_tag = 0;
 		while (i < content->size) {
 			org = i;
-			while (i < content->size && content->data[i] != '\n')
+			while (i < content->size && content->data[i] != '\n') {
+				if (content->data[i] == '<') in_tag = 1;
+				else if (content->data[i] == '>') in_tag = 0;
+				else if (in_tag && content->data[i - 1] == '=' &&
+					(content->data[i] == '"' || content->data[i] == '\'')) {
+					/* a quoted attribute value may contain '>' */
+					const uint8_t *quote = memchr(content->data + i + 1, content->data[i], content->size - i - 1);
+					if (quote)
+						i = quote - content->data;
+				}
 				i++;
+			}
 
 			if (i > org)
 				hoedown_buffer_put(ob, content->data + org, i - org);
@@ -666,7 +755,12 @@ rndr_paragraph(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 			if (i >= content->size - 1)
 				break;
 
-			rndr_linebreak(ob, data);
+			/* the newline may belong to an attribute value, or to a line
+			 * break that has already been rendered */
+			if (in_tag || ends_with_linebreak(ob))
+				hoedown_buffer_putc(ob, '\n');
+			else
+				rndr_linebreak(ob, data);
 			i++;
 		}
 	} else if (state->flags & HOEDOWN_HTML_LINE_CONTINUE) {
@@ -893,22 +987,29 @@ rndr_footnotes(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_
 	if (content) hoedown_buffer_put(ob, content->data, content->size);
 
 	HOEDOWN_BUFPUTSL(ob, "\n</ol>\n</div>\n");
+
+	/* the renderer may be used for another document */
+	state->last_footnote = 0;
 }
 
 static void
 rndr_footnote_def(hoedown_buffer *ob, const hoedown_buffer *content, unsigned int num, const hoedown_renderer_data *data)
 {
 	size_t i = 0;
-	int pfound = 0;
+	int pfound = 0, in_script = 0;
 
 	/* insert anchor at the end of first paragraph block */
-	if (content) {
-		while ((i+3) < content->size) {
-			if (content->data[i++] != '<') continue;
-			if (content->data[i++] != '/') continue;
-			if (content->data[i++] != 'p' && content->data[i] != 'P') continue;
-			if (content->data[i] != '>') continue;
-			i -= 3;
+	for (; content && i < content->size; i++) {
+		const uint8_t *tag = content->data + i;
+		size_t size = content->size - i;
+
+		if (*tag != '<')
+			continue;
+		if (in_script) {
+			in_script = hoedown_html_is_tag(tag, size, "script") != HOEDOWN_HTML_TAG_CLOSE;
+		} else if (hoedown_html_is_tag(tag, size, "script") == HOEDOWN_HTML_TAG_OPEN) {
+			in_script = 1;
+		} else if (hoedown_html_is_tag(tag, size, "p") == HOEDOWN_HTML_TAG_CLOSE) {
 			pfound = 1;
 			break;
 		}
@@ -919,8 +1020,9 @@ rndr_footnote_def(hoedown_buffer *ob, const hoedown_buffer *content, unsigned in
 		hoedown_buffer_put(ob, content->data, i);
 		hoedown_buffer_printf(ob, "&nbsp;<a href=\"#fnref%d\" rev=\"footnote\">&#8617;</a>", num);
 		hoedown_buffer_put(ob, content->data + i, content->size - i);
-	} else if (content) {
-		hoedown_buffer_put(ob, content->data, content->size);
+	} else {
+		if (content) hoedown_buffer_put(ob, content->data, content->size);
+		hoedown_buffer_printf(ob, "<p><a href=\"#fnref%d\" rev=\"footnote\">&#8617;</a></p>\n", num);
 	}
 	HOEDOWN_BUFPUTSL(ob, "</li>\n");
 }
@@ -928,7 +1030,17 @@ rndr_footnote_def(hoedown_buffer *ob, const hoedown_buffer *content, unsigned in
 static int
 rndr_footnote_ref(hoedown_buffer *ob, unsigned int num, const hoedown_renderer_data *data)
 {
-	hoedown_buffer_printf(ob, "<sup id=\"fnref%d\"><a href=\"#fn%d\" rel=\"footnote\">%d</a></sup>", num, num, num);
+	hoedown_html_renderer_state *state = data->opaque;
+
+	/* footnotes are numbered in the order they are first referenced; only that
+	 * first reference gets the id the footnote links back to */
+	if (num > state->last_footnote) {
+		state->last_footnote = num;
+		hoedown_buffer_printf(ob, "<sup id=\"fnref%d\">", num);
+	} else {
+		HOEDOWN_BUFPUTSL(ob, "<sup>");
+	}
+	hoedown_buffer_printf(ob, "<a href=\"#fn%d\" rel=\"footnote\">%d</a></sup>", num, num);
 	return 1;
 }
 
@@ -946,8 +1058,30 @@ toc_header(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buff
 {
 	hoedown_html_renderer_state *state = data->opaque;
 
-	if (level <= state->toc_data.nesting_level) {
+	hoedown_buffer explicit_id = { 0, 0, 0, 0, NULL, NULL, NULL };
+	int listed = level <= state->toc_data.nesting_level;
+	size_t i;
+
+	/* use up the id even if the header isn't listed, so that repeated headers
+	 * are numbered as they are in the document */
+	if (attribute_id(attr, &explicit_id))
+		use_header_id(explicit_id.data, explicit_id.size, data);
+
+	if (listed || (state->flags & HOEDOWN_HTML_HEADER_ID)) {
+		hoedown_buffer *id = hoedown_buffer_new(64);
+		/* an empty id is counted as well, and needs a valid key */
+		hoedown_buffer_grow(id, 1);
+		if (!explicit_id.size && content && content->size)
+			rndr_header_id(id, content->data, content->size, data);
+
+		/* the output of nested blocks isn't part of the table of contents */
+		if (!listed || (state->toc_output && ob != state->toc_output)) {
+			hoedown_buffer_free(id);
+			return;
+		}
+
 		if (level < state->toc_data.level_offset) {
+			hoedown_buffer_free(id);
 			state->toc_data.current_level++;
 			return;
 		}
@@ -968,26 +1102,16 @@ toc_header(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buff
 			HOEDOWN_BUFPUTSL(ob,"</li>\n<li>\n");
 		}
 
-		if (attr && attr->size) {
-			size_t n, i = 0;
-			do {
-				i++;
-			} while (i < attr->size && attr->data[i-1] != '#');
-			if (i < attr->size) {
-				n = i;
-				while (n < attr->size && attr->data[n] != '#' &&
-					   attr->data[n] != '.' && attr->data[n] != ' ') {
-					n++;
-				}
-				HOEDOWN_BUFPUTSL(ob, "<a href=\"#");
-				escape_html(ob, attr->data + i, n - i);
-				HOEDOWN_BUFPUTSL(ob, "\">");
-			}
-		} else {
-			hoedown_buffer_puts(ob, "<a href=\"#");
-			rndr_header_id(ob, content->data, content->size, 1, data);
-			hoedown_buffer_puts(ob, "\">");
+		HOEDOWN_BUFPUTSL(ob, "<a href=\"#");
+		escape_html(ob, explicit_id.data, explicit_id.size);
+		for (i = 0; i < id->size; i++) {
+			if (isascii(id->data[i]))
+				hoedown_buffer_putc(ob, id->data[i]);
+			else
+				hoedown_buffer_printf(ob, "%%%02X", id->data[i]);
 		}
+		HOEDOWN_BUFPUTSL(ob, "\">");
+		hoedown_buffer_free(id);
 
 		if (content) {
 			hoedown_buffer_put(ob, content->data, content->size);
@@ -1007,6 +1131,7 @@ static void
 toc_initialize(hoedown_buffer *ob, int inline_render, const hoedown_renderer_data *data)
 {
 	hoedown_html_renderer_state *state = data->opaque;
+	state->toc_output = ob;
 	if (state->toc_data.header) {
 		hoedown_buffer_printf(ob, "%s\n", state->toc_data.header);
 	}
