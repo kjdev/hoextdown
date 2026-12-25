@@ -119,6 +119,11 @@ test_header_ids(void)
 		HOEDOWN_EXT_SPECIAL_ATTRIBUTE, HOEDOWN_HTML_HEADER_ID);
 	toc("# Foo {#bar}\n\n# Foo\n",
 		"<ul>\n<li>\n<a href=\"#bar\">Foo</a>\n</li>\n<li>\n<a href=\"#foo\">Foo</a>\n</li>\n</ul>\n");
+	/* but one that is used is */
+	html("# a {#a}\n\n# a\n", "<h1 id=\"a\">a</h1>\n\n<h1 id=\"a-1\">a</h1>\n",
+		HOEDOWN_EXT_SPECIAL_ATTRIBUTE, HOEDOWN_HTML_HEADER_ID);
+	toc("# \xc3\xa9 {#\xc3\xa9}\n\n# \xc3\xa9\n",
+		"<ul>\n<li>\n<a href=\"#\xc3\xa9\">\xc3\xa9</a>\n</li>\n<li>\n<a href=\"#%C3%A9-1\">\xc3\xa9</a>\n</li>\n</ul>\n");
 	/* spaces at the end of the line */
 	html("# H ### \n", "<h1 id=\"h\">H</h1>\n", 0, HOEDOWN_HTML_HEADER_ID);
 	html("H   \n===\n", "<h1 id=\"h\">H</h1>\n", 0, HOEDOWN_HTML_HEADER_ID);
@@ -148,6 +153,20 @@ test_toc(void)
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</a>\n"
 		"</li>\n<li>\n<a href=\"#\"></a>\n</li>\n</ul>\n");
 	toc("## ##\n", "<ul>\n<li>\n<ul>\n<li>\n<a href=\"#\"></a>\n</li>\n</ul>\n</li>\n</ul>\n");
+}
+
+static void
+test_toc_depth(void)
+{
+	const char *input = "## a\n\n# a\n";
+	hoedown_renderer *renderer = hoedown_html_toc_renderer_new(1);
+
+	/* headers that aren't listed only have an id if all headers do */
+	render(renderer, input, "<ul>\n<li>\n<a href=\"#a\">a</a>\n</li>\n</ul>\n", NULL, 0, 0);
+
+	renderer = hoedown_html_toc_renderer_new(1);
+	((hoedown_html_renderer_state *)renderer->opaque)->flags = HOEDOWN_HTML_HEADER_ID;
+	render(renderer, input, "<ul>\n<li>\n<a href=\"#a-1\">a</a>\n</li>\n</ul>\n", NULL, 0, 0);
 }
 
 static void
@@ -430,6 +449,7 @@ main(void)
 	test_extension_flags();
 	test_header_ids();
 	test_toc();
+	test_toc_depth();
 	test_attributes();
 	test_references();
 	test_footnotes();
