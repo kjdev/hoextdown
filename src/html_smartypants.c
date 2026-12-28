@@ -327,6 +327,43 @@ tag_end(const uint8_t *text, size_t size)
 	return i;
 }
 
+/* comment_end • returns the position after a comment, or size */
+static size_t
+comment_end(const uint8_t *text, size_t size)
+{
+	size_t i = 4;
+
+	while (i + 3 <= size && memcmp(text + i, "-->", 3) != 0)
+		i++;
+
+	return i + 3 <= size ? i + 3 : size;
+}
+
+/* raw_tag_end • returns the position after a script/style element, or size */
+static size_t
+raw_tag_end(const uint8_t *text, size_t size, const char *tagname)
+{
+	size_t i = tag_end(text, size);
+
+	if (i == size)
+		return size;
+	i++;
+
+	while (i < size) {
+		while (i < size && text[i] != '<')
+			i++;
+		if (i == size)
+			break;
+		if (hoedown_html_is_tag(text + i, size - i, tagname) == HOEDOWN_HTML_TAG_CLOSE) {
+			i += tag_end(text + i, size - i);
+			return i < size ? i + 1 : size;
+		}
+		i++;
+	}
+
+	return size;
+}
+
 static size_t
 smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size)
 {
@@ -339,13 +376,8 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 	size_t tag, i = 0;
 
 	/* This is a comment. Copy everything verbatim until --> or EOF is seen. */
-	if (i + 4 < size && memcmp(text + i, "<!--", 4) == 0) {
-		i += 4;
-		while (i + 3 < size && memcmp(text + i, "-->",  3) != 0)
-			i++;
-		i += 3;
-		if (i > size)
-			i = size;
+	if (size >= 4 && memcmp(text, "<!--", 4) == 0) {
+		i = comment_end(text, size);
 		hoedown_buffer_put(ob, text, i);
 		/* the caller skips the last character itself */
 		return i - 1;
@@ -360,6 +392,8 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 
 	if (tag < skip_tags_count) {
 		for (;;) {
+			size_t nested;
+
 			while (i < size && text[i] != '<')
 				i++;
 
@@ -368,6 +402,20 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 
 			if (hoedown_html_is_tag(text + i, size - i, skip_tags[tag]) == HOEDOWN_HTML_TAG_CLOSE)
 				break;
+
+			if (size - i >= 4 && memcmp(text + i, "<!--", 4) == 0) {
+				i += comment_end(text + i, size - i);
+				continue;
+			}
+
+			for (nested = raw_tags; nested < skip_tags_count; nested++) {
+				if (hoedown_html_is_tag(text + i, size - i, skip_tags[nested]) == HOEDOWN_HTML_TAG_OPEN)
+					break;
+			}
+			if (nested < skip_tags_count) {
+				i += raw_tag_end(text + i, size - i, skip_tags[nested]);
+				continue;
+			}
 
 			/* Skip nested tags, whose attributes can contain anything. Scripts
 			 * and styles don't have any. */

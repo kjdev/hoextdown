@@ -362,6 +362,12 @@ test_smartypants(void)
 	smartypants("<code><b title=\"</CODE>\">(c)</b></code>(c)", "<code><b title=\"</CODE>\">(c)</b></code>&copy;");
 	smartypants("<code>a < b=\"</code>(c)\"", "<code>a < b=\"</code>&copy;&ldquo;");
 	smartypants("<script>a<b=\"</script>(c)\"", "<script>a<b=\"</script>&copy;&ldquo;");
+	smartypants("<code><script>var x = '<b title=\"';</script></code>(c)\"",
+		"<code><script>var x = '<b title=\"';</script></code>&copy;&ldquo;");
+	smartypants("<code><style>x:before { content: '<b title=\"'; }</style></code>(c)\"",
+		"<code><style>x:before { content: '<b title=\"'; }</style></code>&copy;&ldquo;");
+	smartypants("<code><!-- <b title=\" --></code>(c)\"",
+		"<code><!-- <b title=\" --></code>&copy;&ldquo;");
 	smartypants("<b title=\"a>b(c)\">(c)</b>", "<b title=\"a>b(c)\">&copy;</b>");
 	smartypants("<b title=\"a>(c)", "<b title=\"a>&copy;");
 }
