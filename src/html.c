@@ -406,7 +406,9 @@ rndr_header_id(hoedown_buffer *ob, const uint8_t *source, size_t length, int esc
 			size_t *p = (size_t *)malloc(sizeof(size_t));
 			if (p) {
 				*p = 0;
-				hoedown_hash_add(hash, (char *)source, length, (void *)p, free);
+				if (hoedown_hash_add(hash, (char *)source, length, (void *)p, free) != 0) {
+					free(p);
+				}
 			}
 		}
 	}
@@ -985,7 +987,9 @@ toc_header(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buff
 			}
 		} else {
 			hoedown_buffer_puts(ob, "<a href=\"#");
-			rndr_header_id(ob, content->data, content->size, 1, data);
+			if (content && content->size) {
+				rndr_header_id(ob, content->data, content->size, 1, data);
+			}
 			hoedown_buffer_puts(ob, "\">");
 		}
 

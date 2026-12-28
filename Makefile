@@ -135,6 +135,12 @@ test-link-ref-collision: test/link_ref_collision.c $(ISSUE67_SRC)
 		-o ./test/link_ref_collision.out test/link_ref_collision.c $(ISSUE67_SRC)
 	ASAN_OPTIONS=halt_on_error=1 ./test/link_ref_collision.out
 
+test-toc-header-empty: test/toc_header_empty.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/toc_header_empty.out test/toc_header_empty.c $(ISSUE67_SRC)
+	ASAN_OPTIONS=detect_leaks=1 ./test/toc_header_empty.out
+
 # Housekeeping
 
 clean:
