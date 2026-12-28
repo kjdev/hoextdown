@@ -153,6 +153,9 @@ test_toc(void)
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</a>\n"
 		"</li>\n<li>\n<a href=\"#\"></a>\n</li>\n</ul>\n");
 	toc("## ##\n", "<ul>\n<li>\n<ul>\n<li>\n<a href=\"#\"></a>\n</li>\n</ul>\n</li>\n</ul>\n");
+	/* Images must render as they do in the body so generated ids stay aligned. */
+	toc("# ![x](u)\n\n# xu\n",
+		"<ul>\n<li>\n<a href=\"#\"><img src=\"u\" alt=\"x\"></a>\n</li>\n<li>\n<a href=\"#xu\">xu</a>\n</li>\n</ul>\n");
 }
 
 static void

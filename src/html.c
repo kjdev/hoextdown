@@ -1191,7 +1191,7 @@ hoedown_html_toc_renderer_new(int nesting_level)
 		rndr_underline,
 		rndr_highlight,
 		rndr_quote,
-		NULL,
+		rndr_image,
 		NULL,
 		toc_link,
 		rndr_triple_emphasis,
