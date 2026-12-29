@@ -156,6 +156,13 @@ test_toc(void)
 	/* Images must render as they do in the body so generated ids stay aligned. */
 	toc("# ![x](u)\n\n# xu\n",
 		"<ul>\n<li>\n<a href=\"#\"><img src=\"u\" alt=\"x\"></a>\n</li>\n<li>\n<a href=\"#xu\">xu</a>\n</li>\n</ul>\n");
+	/* image ids belong to the body only, other attributes to both */
+	toc("# a ![x](u){#img .c} b\n",
+		"<ul>\n<li>\n<a href=\"#a--b\">a <img src=\"u\" alt=\"x\" class=\"c\"> b</a>\n</li>\n</ul>\n");
+	toc("# a ![x](u){ID=img width=1} b\n",
+		"<ul>\n<li>\n<a href=\"#a--b\">a <img src=\"u\" alt=\"x\" width=\"1\"> b</a>\n</li>\n</ul>\n");
+	html("# a ![x](u){#img} b\n", "<h1 id=\"a--b\">a <img src=\"u\" alt=\"x\" id=\"img\"> b</h1>\n",
+		HOEDOWN_EXT_SPECIAL_ATTRIBUTE, HOEDOWN_HTML_HEADER_ID);
 }
 
 static void
@@ -372,6 +379,14 @@ test_smartypants(void)
 	smartypants("<script>var s = \"<style>\";</script>(c)", "<script>var s = \"<style>\";</script>&copy;");
 	smartypants("<script>var s = \"<!--\";</script>(c)", "<script>var s = \"<!--\";</script>&copy;");
 	smartypants("<style>a::after{content:\"<!--\"}</style>(c)", "<style>a::after{content:\"<!--\"}</style>&copy;");
+	/* nor does an unclosed one hide the closing tag */
+	smartypants("<code><!--</code>(c)", "<code><!--</code>&copy;");
+	smartypants("<code><script></code>(c)", "<code><script></code>&copy;");
+	smartypants("<code><style></code>(c)", "<code><style></code>&copy;");
+	smartypants("<code><!--</code>(c)<code><!--</code>(c)", "<code><!--</code>&copy;<code><!--</code>&copy;");
+	/* but one closed at the very end is still skipped */
+	smartypants("<code><!-- </code>(c) -->", "<code><!-- </code>(c) -->");
+	smartypants("<code><script></code>(c)</script>", "<code><script></code>(c)</script>");
 	/* a '<' that doesn't start a tag doesn't hide the closing tag */
 	smartypants("<code>a <b</code>(c)", "<code>a <b</code>&copy;");
 	smartypants("<pre>if (a<b) x</pre>(c)", "<pre>if (a<b) x</pre>&copy;");
