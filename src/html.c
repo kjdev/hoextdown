@@ -157,13 +157,13 @@ next_attribute(const uint8_t *buf, size_t size, size_t *pos, hoedown_buffer *key
 }
 
 static int
-rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, const hoedown_renderer_data *data)
+put_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, int skip_id, const hoedown_renderer_data *data)
 {
 	hoedown_buffer key = { 0, 0, 0, 0, NULL, NULL, NULL };
 	hoedown_buffer val = { 0, 0, 0, 0, NULL, NULL, NULL };
 	attribute_type type;
 	size_t i = 0;
-	int rendered_id = 0;
+	int rendered_id = skip_id;
 	int must_free_class = 0;
 
 	while ((type = next_attribute(buf, size, &i, &key, &val)) != ATTRIBUTE_NONE) {
@@ -200,6 +200,12 @@ rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size
 		}
 	}
 	return 1;
+}
+
+static int
+rndr_attributes(struct hoedown_buffer *ob, const uint8_t *buf, const size_t size, hoedown_buffer *class, const hoedown_renderer_data *data)
+{
+	return put_attributes(ob, buf, size, class, 0, data);
 }
 
 /* attribute_id • finds the id in an attribute block, returns 0 if there is none */
@@ -840,7 +846,7 @@ rndr_hrule(hoedown_buffer *ob, const hoedown_renderer_data *data)
 }
 
 static int
-rndr_image(hoedown_buffer *ob, const hoedown_buffer *link, const hoedown_buffer *title, const hoedown_buffer *alt, const hoedown_buffer *attr, const hoedown_renderer_data *data)
+put_image(hoedown_buffer *ob, const hoedown_buffer *link, const hoedown_buffer *title, const hoedown_buffer *alt, const hoedown_buffer *attr, int skip_id, const hoedown_renderer_data *data)
 {
 	hoedown_html_renderer_state *state = data->opaque;
 	if (!link || !link->size) return 0;
@@ -858,11 +864,17 @@ rndr_image(hoedown_buffer *ob, const hoedown_buffer *link, const hoedown_buffer 
 
 	hoedown_buffer_putc(ob, '"');
 	if (attr && attr->size) {
-		rndr_attributes(ob, attr->data, attr->size, NULL, data);
+		put_attributes(ob, attr->data, attr->size, NULL, skip_id, data);
 	}
 
 	hoedown_buffer_puts(ob, USE_XHTML(state) ? "/>" : ">");
 	return 1;
+}
+
+static int
+rndr_image(hoedown_buffer *ob, const hoedown_buffer *link, const hoedown_buffer *title, const hoedown_buffer *alt, const hoedown_buffer *attr, const hoedown_renderer_data *data)
+{
+	return put_image(ob, link, title, alt, attr, 0, data);
 }
 
 static int
@@ -1127,6 +1139,13 @@ toc_link(hoedown_buffer *ob, const hoedown_buffer *content, const hoedown_buffer
 	return 1;
 }
 
+/* The body already carries the image id, so repeating it would duplicate it. */
+static int
+toc_image(hoedown_buffer *ob, const hoedown_buffer *link, const hoedown_buffer *title, const hoedown_buffer *alt, const hoedown_buffer *attr, const hoedown_renderer_data *data)
+{
+	return put_image(ob, link, title, alt, attr, 1, data);
+}
+
 static void
 toc_initialize(hoedown_buffer *ob, int inline_render, const hoedown_renderer_data *data)
 {
@@ -1191,7 +1210,7 @@ hoedown_html_toc_renderer_new(int nesting_level)
 		rndr_underline,
 		rndr_highlight,
 		rndr_quote,
-		rndr_image,
+		toc_image,
 		NULL,
 		toc_link,
 		rndr_triple_emphasis,
