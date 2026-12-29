@@ -306,14 +306,18 @@ smartypants_cb__dquote(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 	return 0;
 }
 
-/* tag_end • returns the position of the '>' closing the tag, or size */
+/* tag_end • returns the position of the '>' closing the tag, or size. With
+ * stop_at_lt, an unquoted '<' ends the scan as well and its position is
+ * returned. */
 static size_t
-tag_end(const uint8_t *text, size_t size)
+tag_end(const uint8_t *text, size_t size, int stop_at_lt)
 {
 	size_t i;
 	uint8_t previous = 0;
 
 	for (i = 0; i < size && text[i] != '>'; i++) {
+		if (stop_at_lt && i && text[i] == '<')
+			break;
 		/* a quoted attribute value may contain '>' */
 		if (previous == '=' && (text[i] == '"' || text[i] == '\'')) {
 			const uint8_t *quote = memchr(text + i + 1, text[i], size - i - 1);
@@ -343,7 +347,7 @@ comment_end(const uint8_t *text, size_t size)
 static size_t
 raw_tag_end(const uint8_t *text, size_t size, const char *tagname)
 {
-	size_t i = tag_end(text, size);
+	size_t i = tag_end(text, size, 0);
 
 	if (i == size)
 		return size;
@@ -355,7 +359,7 @@ raw_tag_end(const uint8_t *text, size_t size, const char *tagname)
 		if (i == size)
 			break;
 		if (hoedown_html_is_tag(text + i, size - i, tagname) == HOEDOWN_HTML_TAG_CLOSE) {
-			i += tag_end(text + i, size - i);
+			i += tag_end(text + i, size - i, 0);
 			return i < size ? i + 1 : size;
 		}
 		i++;
@@ -383,7 +387,7 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 		return i - 1;
 	}
 
-	i = tag_end(text, size);
+	i = tag_end(text, size, 0);
 
 	for (tag = 0; tag < skip_tags_count; ++tag) {
 		if (hoedown_html_is_tag(text, size, skip_tags[tag]) == HOEDOWN_HTML_TAG_OPEN)
@@ -403,6 +407,13 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 			if (hoedown_html_is_tag(text + i, size - i, skip_tags[tag]) == HOEDOWN_HTML_TAG_CLOSE)
 				break;
 
+			/* The contents of scripts and styles are plain text, so only their
+			 * closing tag matters. */
+			if (tag >= raw_tags) {
+				i++;
+				continue;
+			}
+
 			if (size - i >= 4 && memcmp(text + i, "<!--", 4) == 0) {
 				i += comment_end(text + i, size - i);
 				continue;
@@ -417,10 +428,9 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 				continue;
 			}
 
-			/* Skip nested tags, whose attributes can contain anything. Scripts
-			 * and styles don't have any. */
-			if (tag < raw_tags && i + 1 < size && isalpha(text[i + 1]))
-				i += tag_end(text + i, size - i);
+			/* Skip nested tags, whose attributes can contain anything. */
+			if (i + 1 < size && isalpha(text[i + 1]))
+				i += tag_end(text + i, size - i, 1);
 			else
 				i++;
 		}
