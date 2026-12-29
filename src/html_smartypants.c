@@ -12,6 +12,8 @@
 struct smartypants_data {
 	int in_squote;
 	int in_dquote;
+	int unclosed_comment;
+	int unclosed_raw[2];	/* script, style */
 };
 
 static size_t smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size);
@@ -331,7 +333,7 @@ tag_end(const uint8_t *text, size_t size, int stop_at_lt)
 	return i;
 }
 
-/* comment_end • returns the position after a comment, or size */
+/* comment_end • returns the position after a comment, or 0 if unterminated */
 static size_t
 comment_end(const uint8_t *text, size_t size)
 {
@@ -340,17 +342,18 @@ comment_end(const uint8_t *text, size_t size)
 	while (i + 3 <= size && memcmp(text + i, "-->", 3) != 0)
 		i++;
 
-	return i + 3 <= size ? i + 3 : size;
+	return i + 3 <= size ? i + 3 : 0;
 }
 
-/* raw_tag_end • returns the position after a script/style element, or size */
+/* raw_tag_end • returns the position after a script/style element, or 0 if it
+ * is not closed; `unclosed` is set when no closing tag exists */
 static size_t
-raw_tag_end(const uint8_t *text, size_t size, const char *tagname)
+raw_tag_end(const uint8_t *text, size_t size, const char *tagname, int *unclosed)
 {
 	size_t i = tag_end(text, size, 0);
 
 	if (i == size)
-		return size;
+		return 0;
 	i++;
 
 	while (i < size) {
@@ -365,7 +368,8 @@ raw_tag_end(const uint8_t *text, size_t size, const char *tagname)
 		i++;
 	}
 
-	return size;
+	*unclosed = 1;
+	return 0;
 }
 
 static size_t
@@ -382,6 +386,8 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 	/* This is a comment. Copy everything verbatim until --> or EOF is seen. */
 	if (size >= 4 && memcmp(text, "<!--", 4) == 0) {
 		i = comment_end(text, size);
+		if (!i)
+			i = size;
 		hoedown_buffer_put(ob, text, i);
 		/* the caller skips the last character itself */
 		return i - 1;
@@ -414,18 +420,31 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 				continue;
 			}
 
+			/* Nested comments, scripts and styles are skipped only when they are
+			 * closed, so that a stray opener does not hide the closing tag. A
+			 * missing terminator is remembered to avoid rescanning the input. */
 			if (size - i >= 4 && memcmp(text + i, "<!--", 4) == 0) {
-				i += comment_end(text + i, size - i);
-				continue;
+				if (!smrt->unclosed_comment) {
+					size_t end = comment_end(text + i, size - i);
+					if (end) {
+						i += end;
+						continue;
+					}
+					smrt->unclosed_comment = 1;
+				}
 			}
 
 			for (nested = raw_tags; nested < skip_tags_count; nested++) {
 				if (hoedown_html_is_tag(text + i, size - i, skip_tags[nested]) == HOEDOWN_HTML_TAG_OPEN)
 					break;
 			}
-			if (nested < skip_tags_count) {
-				i += raw_tag_end(text + i, size - i, skip_tags[nested]);
-				continue;
+			if (nested < skip_tags_count && !smrt->unclosed_raw[nested - raw_tags]) {
+				size_t end = raw_tag_end(text + i, size - i, skip_tags[nested],
+					&smrt->unclosed_raw[nested - raw_tags]);
+				if (end) {
+					i += end;
+					continue;
+				}
 			}
 
 			/* Skip nested tags, whose attributes can contain anything. */
@@ -501,7 +520,7 @@ void
 hoedown_html_smartypants(hoedown_buffer *ob, const uint8_t *text, size_t size)
 {
 	size_t i;
-	struct smartypants_data smrt = {0, 0};
+	struct smartypants_data smrt = {0};
 
 	if (!text)
 		return;
