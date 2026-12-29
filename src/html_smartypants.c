@@ -12,6 +12,8 @@
 struct smartypants_data {
 	int in_squote;
 	int in_dquote;
+	int unclosed_comment;
+	int unclosed_raw[2];	/* script, style */
 };
 
 static size_t smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size);
@@ -274,7 +276,9 @@ smartypants_cb__number(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 
 		if (text[0] == '1' && text[1] == '/' && text[2] == '4') {
 			if (size == 3 || word_boundary(text[3]) ||
-				(size >= 5 && tolower(text[3]) == 't' && tolower(text[4]) == 'h')) {
+				(size >= 5 && tolower(text[3]) == 't' && tolower(text[4]) == 'h' &&
+				(size == 5 || word_boundary(text[5]) ||
+				(tolower(text[5]) == 's' && (size == 6 || word_boundary(text[6])))))) {
 				HOEDOWN_BUFPUTSL(ob, "&frac14;");
 				return 2;
 			}
@@ -282,7 +286,8 @@ smartypants_cb__number(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 
 		if (text[0] == '3' && text[1] == '/' && text[2] == '4') {
 			if (size == 3 || word_boundary(text[3]) ||
-				(size >= 6 && tolower(text[3]) == 't' && tolower(text[4]) == 'h' && tolower(text[5]) == 's')) {
+				(size >= 6 && tolower(text[3]) == 't' && tolower(text[4]) == 'h' && tolower(text[5]) == 's' &&
+				(size == 6 || word_boundary(text[6])))) {
 				HOEDOWN_BUFPUTSL(ob, "&frac34;");
 				return 2;
 			}
@@ -303,6 +308,70 @@ smartypants_cb__dquote(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_
 	return 0;
 }
 
+/* tag_end • returns the position of the '>' closing the tag, or size. With
+ * stop_at_lt, an unquoted '<' ends the scan as well and its position is
+ * returned. */
+static size_t
+tag_end(const uint8_t *text, size_t size, int stop_at_lt)
+{
+	size_t i;
+	uint8_t previous = 0;
+
+	for (i = 0; i < size && text[i] != '>'; i++) {
+		if (stop_at_lt && i && text[i] == '<')
+			break;
+		/* a quoted attribute value may contain '>' */
+		if (previous == '=' && (text[i] == '"' || text[i] == '\'')) {
+			const uint8_t *quote = memchr(text + i + 1, text[i], size - i - 1);
+			if (quote)
+				i = quote - text;
+		}
+		if (!isspace(text[i]))
+			previous = text[i];
+	}
+
+	return i;
+}
+
+/* comment_end • returns the position after a comment, or 0 if unterminated */
+static size_t
+comment_end(const uint8_t *text, size_t size)
+{
+	size_t i = 4;
+
+	while (i + 3 <= size && memcmp(text + i, "-->", 3) != 0)
+		i++;
+
+	return i + 3 <= size ? i + 3 : 0;
+}
+
+/* raw_tag_end • returns the position after a script/style element, or 0 if it
+ * is not closed; `unclosed` is set when no closing tag exists */
+static size_t
+raw_tag_end(const uint8_t *text, size_t size, const char *tagname, int *unclosed)
+{
+	size_t i = tag_end(text, size, 0);
+
+	if (i == size)
+		return 0;
+	i++;
+
+	while (i < size) {
+		while (i < size && text[i] != '<')
+			i++;
+		if (i == size)
+			break;
+		if (hoedown_html_is_tag(text + i, size - i, tagname) == HOEDOWN_HTML_TAG_CLOSE) {
+			i += tag_end(text + i, size - i, 0);
+			return i < size ? i + 1 : size;
+		}
+		i++;
+	}
+
+	*unclosed = 1;
+	return 0;
+}
+
 static size_t
 smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size)
 {
@@ -310,21 +379,21 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 	  "pre", "code", "var", "samp", "kbd", "math", "script", "style"
 	};
 	static const size_t skip_tags_count = 8;
+	static const size_t raw_tags = 6;	/* index of script and style */
 
 	size_t tag, i = 0;
 
 	/* This is a comment. Copy everything verbatim until --> or EOF is seen. */
-	if (i + 4 < size && memcmp(text + i, "<!--", 4) == 0) {
-		i += 4;
-		while (i + 3 < size && memcmp(text + i, "-->",  3) != 0)
-			i++;
-		i += 3;
-		hoedown_buffer_put(ob, text, i < size ? i + 1 : size);
-		return i;
+	if (size >= 4 && memcmp(text, "<!--", 4) == 0) {
+		i = comment_end(text, size);
+		if (!i)
+			i = size;
+		hoedown_buffer_put(ob, text, i);
+		/* the caller skips the last character itself */
+		return i - 1;
 	}
 
-	while (i < size && text[i] != '>')
-		i++;
+	i = tag_end(text, size, 0);
 
 	for (tag = 0; tag < skip_tags_count; ++tag) {
 		if (hoedown_html_is_tag(text, size, skip_tags[tag]) == HOEDOWN_HTML_TAG_OPEN)
@@ -333,6 +402,8 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 
 	if (tag < skip_tags_count) {
 		for (;;) {
+			size_t nested;
+
 			while (i < size && text[i] != '<')
 				i++;
 
@@ -342,7 +413,45 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 			if (hoedown_html_is_tag(text + i, size - i, skip_tags[tag]) == HOEDOWN_HTML_TAG_CLOSE)
 				break;
 
-			i++;
+			/* The contents of scripts and styles are plain text, so only their
+			 * closing tag matters. */
+			if (tag >= raw_tags) {
+				i++;
+				continue;
+			}
+
+			/* Nested comments, scripts and styles are skipped only when they are
+			 * closed, so that a stray opener does not hide the closing tag. A
+			 * missing terminator is remembered to avoid rescanning the input. */
+			if (size - i >= 4 && memcmp(text + i, "<!--", 4) == 0) {
+				if (!smrt->unclosed_comment) {
+					size_t end = comment_end(text + i, size - i);
+					if (end) {
+						i += end;
+						continue;
+					}
+					smrt->unclosed_comment = 1;
+				}
+			}
+
+			for (nested = raw_tags; nested < skip_tags_count; nested++) {
+				if (hoedown_html_is_tag(text + i, size - i, skip_tags[nested]) == HOEDOWN_HTML_TAG_OPEN)
+					break;
+			}
+			if (nested < skip_tags_count && !smrt->unclosed_raw[nested - raw_tags]) {
+				size_t end = raw_tag_end(text + i, size - i, skip_tags[nested],
+					&smrt->unclosed_raw[nested - raw_tags]);
+				if (end) {
+					i += end;
+					continue;
+				}
+			}
+
+			/* Skip nested tags, whose attributes can contain anything. */
+			if (i + 1 < size && isalpha(text[i + 1]))
+				i += tag_end(text + i, size - i, 1);
+			else
+				i++;
 		}
 
 		while (i < size && text[i] != '>')
@@ -356,8 +465,10 @@ smartypants_cb__ltag(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t 
 static size_t
 smartypants_cb__escape(hoedown_buffer *ob, struct smartypants_data *smrt, uint8_t previous_char, const uint8_t *text, size_t size)
 {
-	if (size < 2)
+	if (size < 2) {
+		hoedown_buffer_putc(ob, '\\');
 		return 0;
+	}
 
 	switch (text[1]) {
 	case '\\':
@@ -409,7 +520,7 @@ void
 hoedown_html_smartypants(hoedown_buffer *ob, const uint8_t *text, size_t size)
 {
 	size_t i;
-	struct smartypants_data smrt = {0, 0};
+	struct smartypants_data smrt = {0};
 
 	if (!text)
 		return;
