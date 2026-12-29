@@ -220,6 +220,12 @@ hoedown_autolink__email(
 			break;
 	}
 
+	/* a dot at the end is punctuation */
+	while (link_end > 0 && data[link_end - 1] == '.') {
+		link_end--;
+		np--;
+	}
+
 	if (link_end < 2 || nb != 1 || np == 0 ||
 		!isalpha(data[link_end - 1]))
 		return 0;

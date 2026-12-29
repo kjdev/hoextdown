@@ -491,6 +491,8 @@ main(int argc, char **argv)
 	} else {
 		hoedown_html_renderer_state *state;
 		state = (hoedown_html_renderer_state *)renderer->opaque;
+		/* the table of contents numbers header ids like the document does */
+		state->flags = data.html_flags;
 		/* toc_data */
 		if (data.toc_level > 0) {
 			state->toc_data.current_level = 0;
