@@ -368,6 +368,13 @@ test_smartypants(void)
 		"<code><style>x:before { content: '<b title=\"'; }</style></code>&copy;&ldquo;");
 	smartypants("<code><!-- <b title=\" --></code>(c)\"",
 		"<code><!-- <b title=\" --></code>&copy;&ldquo;");
+	/* the contents of scripts and styles aren't comments or elements */
+	smartypants("<script>var s = \"<style>\";</script>(c)", "<script>var s = \"<style>\";</script>&copy;");
+	smartypants("<script>var s = \"<!--\";</script>(c)", "<script>var s = \"<!--\";</script>&copy;");
+	smartypants("<style>a::after{content:\"<!--\"}</style>(c)", "<style>a::after{content:\"<!--\"}</style>&copy;");
+	/* a '<' that doesn't start a tag doesn't hide the closing tag */
+	smartypants("<code>a <b</code>(c)", "<code>a <b</code>&copy;");
+	smartypants("<pre>if (a<b) x</pre>(c)", "<pre>if (a<b) x</pre>&copy;");
 	smartypants("<b title=\"a>b(c)\">(c)</b>", "<b title=\"a>b(c)\">&copy;</b>");
 	smartypants("<b title=\"a>(c)", "<b title=\"a>&copy;");
 }
