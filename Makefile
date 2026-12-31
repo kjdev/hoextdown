@@ -9,6 +9,12 @@ ifneq ($(OS),Windows_NT)
 	HOEDOWN_CFLAGS += -fPIC
 endif
 
+# src/hash.c calls BCryptGenRandom on Windows. MSVC picks the library
+# up from the #pragma in hash.c; a MinGW link needs it spelled out.
+ifeq ($(OS),Windows_NT)
+HOEDOWN_LIBS = -lbcrypt
+endif
+
 ifdef COVERAGE
 HOEDOWN_CFLAGS := $(HOEDOWN_CFLAGS) -coverage
 endif
@@ -42,7 +48,7 @@ libhoedown.so: libhoedown.so.3
 	ln -f -s $^ $@
 
 libhoedown.so.3: $(HOEDOWN_SRC)
-	$(CC) -Wl,$(SONAME),$(@F) -shared $^ $(LDFLAGS) -o $@
+	$(CC) -Wl,$(SONAME),$(@F) -shared $^ $(LDFLAGS) $(HOEDOWN_LIBS) -o $@
 
 libhoedown.a: $(HOEDOWN_SRC)
 	$(AR) rcs libhoedown.a $^
@@ -50,10 +56,10 @@ libhoedown.a: $(HOEDOWN_SRC)
 # Executables
 
 hoedown: bin/hoedown.o $(HOEDOWN_SRC)
-	$(CC) $(HOEDOWN_CFLAGS) $^ $(LDFLAGS) -o $@
+	$(CC) $(HOEDOWN_CFLAGS) $^ $(LDFLAGS) $(HOEDOWN_LIBS) -o $@
 
 smartypants: bin/smartypants.o $(HOEDOWN_SRC)
-	$(CC) $(HOEDOWN_CFLAGS) $^ $(LDFLAGS) -o $@
+	$(CC) $(HOEDOWN_CFLAGS) $^ $(LDFLAGS) $(HOEDOWN_LIBS) -o $@
 
 # Perfect hashing
 
@@ -140,6 +146,12 @@ test-toc-header-empty: test/toc_header_empty.c $(ISSUE67_SRC)
 		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
 		-o ./test/toc_header_empty.out test/toc_header_empty.c $(ISSUE67_SRC)
 	ASAN_OPTIONS=detect_leaks=1 ./test/toc_header_empty.out
+
+test-reference-index: test/reference_index.c $(ISSUE67_SRC)
+	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address,undefined \
+		-fno-omit-frame-pointer -Isrc -Wno-static-in-inline \
+		-o ./test/reference_index.out test/reference_index.c $(ISSUE67_SRC)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ./test/reference_index.out
 
 test-rendering: test/rendering.c $(ISSUE67_SRC)
 	clang -g -O0 -std=c99 -D_DEFAULT_SOURCE -fsanitize=address,undefined \
