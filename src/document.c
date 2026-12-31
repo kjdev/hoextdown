@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "stack.h"
+#include "hash.h"
 
 #ifndef _MSC_VER
 #include <strings.h>
@@ -13,7 +14,7 @@
 #define strncasecmp	_strnicmp
 #endif
 
-#define REF_TABLE_SIZE 8
+#define REF_TABLE_INITIAL_SIZE 64
 
 #define BUFFER_BLOCK 0
 #define BUFFER_SPAN 1
@@ -41,6 +42,7 @@ struct link_ref {
 /* footnote_ref: reference to a footnote */
 struct footnote_ref {
 	unsigned int id;
+	struct footnote_ref *index_next;
 
 	int is_used;
 	unsigned int num;
@@ -60,8 +62,28 @@ struct footnote_item {
 /* footnote_list: linked list of footnote_item */
 struct footnote_list {
 	unsigned int count;
+	unsigned int seed;
 	struct footnote_item *head;
 	struct footnote_item *tail;
+	/* hash index over the refs, built for footnotes_found so that
+	 * resolving a reference does not scan every definition */
+	struct footnote_ref **buckets;
+	size_t bucket_count;
+	size_t indexed;
+	/* set when the first index allocation fails: the index stays
+	 * off for this render so find_footnote_ref keeps using the
+	 * linear scan instead of a later, incomplete index */
+	int index_failed;
+};
+
+/* link_ref_table: hash table of link reference definitions.
+ * It used to have a fixed 8 buckets, so resolving references in a
+ * document with many definitions scanned chains of count / 8. */
+struct link_ref_table {
+	struct link_ref **buckets;
+	size_t size;
+	size_t count;
+	unsigned int seed;
 };
 
 /* char_trigger: function pointer to render active chars */
@@ -128,7 +150,7 @@ struct hoedown_document {
 
 	uint8_t attr_activation;
 
-	struct link_ref *refs[REF_TABLE_SIZE];
+	struct link_ref_table refs;
 	struct footnote_list footnotes_found;
 	struct footnote_list footnotes_used;
 	uint8_t active_char[256];
@@ -206,16 +228,14 @@ unscape_text(hoedown_buffer *ob, hoedown_buffer *src)
 	}
 }
 
+/* hash_link_ref: keyed hash of a reference label.  Each table is
+ * seeded fresh for every render (see hoedown_hash_seed), so a set
+ * of labels crafted to collide in one render disperses in the
+ * next instead of forcing every lookup down one long chain. */
 static unsigned int
-hash_link_ref(const uint8_t *link_ref, size_t length)
+hash_link_ref(unsigned int seed, const uint8_t *link_ref, size_t length)
 {
-	size_t i;
-	unsigned int hash = 0;
-
-	for (i = 0; i < length; ++i)
-		hash = tolower(link_ref[i]) + (hash << 6) + (hash << 16) - hash;
-
-	return hash;
+	return hoedown_hash_keyed(seed, (const char *)link_ref, length, 1);
 }
 
 /* ref_name_eq • compares a stored reference label with a looked-up one */
@@ -235,29 +255,94 @@ ref_name_eq(const hoedown_buffer *name, const uint8_t *other, size_t length)
 	return 1;
 }
 
+/* link_ref_table_grow: double the bucket array and rehash.
+ * Entries are appended to their new bucket in their old chain
+ * order, so a duplicated label still resolves to the definition
+ * that won before the grow (the most recent one, which is at the
+ * head of its chain).  The bucket arrays are an optimisation,
+ * so they use plain calloc: on allocation failure the old table
+ * is kept and lookups stay correct, only slower, instead of
+ * aborting in hoedown_calloc. */
+static void
+link_ref_table_grow(struct link_ref_table *table)
+{
+	size_t new_size = table->size ? table->size * 2 : REF_TABLE_INITIAL_SIZE;
+	struct link_ref **new_buckets;
+	struct link_ref **tails;
+	size_t i;
+
+	if (new_size <= table->size)
+		return;
+	for (;;) {
+		new_buckets = calloc(new_size, sizeof(struct link_ref *));
+		tails = calloc(new_size, sizeof(struct link_ref *));
+		if (new_buckets && tails)
+			break;
+		free(new_buckets);
+		free(tails);
+		/* growing an existing table can simply be skipped,
+		 * but the first allocation is the table itself, so
+		 * shrink it before giving up on storing definitions */
+		if (table->size || new_size == 1)
+			return;
+		new_size /= 2;
+	}
+	for (i = 0; i < table->size; ++i) {
+		struct link_ref *ref = table->buckets[i];
+		while (ref != NULL) {
+			struct link_ref *next = ref->next;
+			size_t h = ref->id % new_size;
+			ref->next = NULL;
+			if (tails[h])
+				tails[h]->next = ref;
+			else
+				new_buckets[h] = ref;
+			tails[h] = ref;
+			ref = next;
+		}
+	}
+	free(tails);
+	free(table->buckets);
+	table->buckets = new_buckets;
+	table->size = new_size;
+}
+
 static struct link_ref *
 add_link_ref(
-	struct link_ref **references,
+	struct link_ref_table *table,
 	const uint8_t *name, size_t name_size)
 {
 	struct link_ref *ref = hoedown_calloc(1, sizeof(struct link_ref));
+	size_t h;
 
-	ref->id = hash_link_ref(name, name_size);
+	if (!ref)
+		return NULL;
+	if (table->count + 1 > table->size)
+		link_ref_table_grow(table);
+	if (!table->buckets) {
+		free(ref);
+		return NULL;
+	}
+
+	ref->id = hash_link_ref(table->seed, name, name_size);
 	ref->name = hoedown_buffer_new(name_size + 1);
 	hoedown_buffer_put(ref->name, name, name_size);
-	ref->next = references[ref->id % REF_TABLE_SIZE];
-
-	references[ref->id % REF_TABLE_SIZE] = ref;
+	h = ref->id % table->size;
+	ref->next = table->buckets[h];
+	table->buckets[h] = ref;
+	table->count++;
 	return ref;
 }
 
 static struct link_ref *
-find_link_ref(struct link_ref **references, uint8_t *name, size_t length)
+find_link_ref(struct link_ref_table *table, uint8_t *name, size_t length)
 {
-	unsigned int hash = hash_link_ref(name, length);
+	unsigned int hash = hash_link_ref(table->seed, name, length);
 	struct link_ref *ref = NULL;
 
-	ref = references[hash % REF_TABLE_SIZE];
+	if (!table->buckets)
+		return NULL;
+	ref = table->buckets[hash % table->size];
 
 	while (ref != NULL) {
 		if (ref->id == hash && ref_name_eq(ref->name, name, length))
@@ -270,12 +355,12 @@ find_link_ref(struct link_ref **references, uint8_t *name, size_t length)
 }
 
 static void
-free_link_refs(struct link_ref **references)
+free_link_refs(struct link_ref_table *table)
 {
 	size_t i;
 
-	for (i = 0; i < REF_TABLE_SIZE; ++i) {
-		struct link_ref *r = references[i];
+	for (i = 0; i < table->size; ++i) {
+		struct link_ref *r = table->buckets[i];
 		struct link_ref *next;
 
 		while (r) {
@@ -288,6 +373,10 @@ free_link_refs(struct link_ref **references)
 			r = next;
 		}
 	}
+	free(table->buckets);
+	table->buckets = NULL;
+	table->size = 0;
+	table->count = 0;
 }
 
 static struct footnote_ref *
@@ -295,7 +384,7 @@ create_footnote_ref(struct footnote_list *list, const uint8_t *name, size_t name
 {
 	struct footnote_ref *ref = hoedown_calloc(1, sizeof(struct footnote_ref));
 
-	ref->id = hash_link_ref(name, name_size);
+	ref->id = hash_link_ref(list->seed, name, name_size);
 
 	return ref;
 }
@@ -319,19 +408,98 @@ add_footnote_ref(struct footnote_list *list, struct footnote_ref *ref)
 	return 1;
 }
 
+/* index_footnote_ref: add a definition to the hash index.
+ * Only the first definition of a label is indexed, matching the
+ * old linear scan, which returned the first match.  The index is
+ * optional, so its bucket array uses plain calloc: if growing it
+ * fails, the old index keeps serving lookups, and if the very
+ * first allocation fails the index is disabled for this render
+ * (index_failed) so find_footnote_ref stays on the linear scan
+ * rather than trusting a later index that is missing the
+ * definitions seen before it. */
+static void
+index_footnote_ref(struct footnote_list *list, struct footnote_ref *ref)
+{
+	size_t h;
+	struct footnote_ref *other;
+
+	if (list->index_failed)
+		return;
+	if (list->indexed + 1 > list->bucket_count) {
+		size_t new_count = list->bucket_count ? list->bucket_count * 2
+			: REF_TABLE_INITIAL_SIZE;
+		struct footnote_ref **new_buckets;
+		size_t i;
+
+		for (;;) {
+			new_buckets = calloc(new_count,
+				sizeof(struct footnote_ref *));
+			if (new_buckets || list->bucket_count ||
+			    new_count == 1)
+				break;
+			/* first allocation: a smaller complete index
+			 * beats disabling the index outright */
+			new_count /= 2;
+		}
+
+		if (new_buckets) {
+			for (i = 0; i < list->bucket_count; ++i) {
+				struct footnote_ref *r = list->buckets[i];
+				while (r != NULL) {
+					struct footnote_ref *next = r->index_next;
+					size_t nh = r->id % new_count;
+					r->index_next = new_buckets[nh];
+					new_buckets[nh] = r;
+					r = next;
+				}
+			}
+			free(list->buckets);
+			list->buckets = new_buckets;
+			list->bucket_count = new_count;
+		} else if (!list->buckets) {
+			list->index_failed = 1;
+			return;
+		}
+	}
+	if (!list->buckets)
+		return;
+
+	h = ref->id % list->bucket_count;
+	for (other = list->buckets[h]; other != NULL; other = other->index_next) {
+		if (other->id == ref->id &&
+		    ref_name_eq(other->name, ref->name->data, ref->name->size))
+			return; /* first definition of the label wins */
+	}
+	ref->index_next = list->buckets[h];
+	list->buckets[h] = ref;
+	list->indexed++;
+}
+
 static struct footnote_ref *
 find_footnote_ref(struct footnote_list *list, uint8_t *name, size_t length)
 {
-	unsigned int hash = hash_link_ref(name, length);
-	struct footnote_item *item = NULL;
+	unsigned int hash = hash_link_ref(list->seed, name, length);
 
-	item = list->head;
+	if (list->buckets) {
+		struct footnote_ref *ref = list->buckets[hash % list->bucket_count];
 
-	while (item != NULL) {
-		if (item->ref->id == hash &&
-			ref_name_eq(item->ref->name, name, length))
-			return item->ref;
-		item = item->next;
+		while (ref != NULL) {
+			if (ref->id == hash && ref_name_eq(ref->name, name, length))
+				return ref;
+			ref = ref->index_next;
+		}
+		return NULL;
+	}
+
+	{
+		struct footnote_item *item = list->head;
+
+		while (item != NULL) {
+			if (item->ref->id == hash &&
+				ref_name_eq(item->ref->name, name, length))
+				return item->ref;
+			item = item->next;
+		}
 	}
 
 	return NULL;
@@ -358,6 +526,14 @@ free_footnote_list(struct footnote_list *list, int free_refs)
 		free(item);
 		item = next;
 	}
+	free(list->buckets);
+	list->buckets = NULL;
+	list->bucket_count = 0;
+	list->indexed = 0;
+	list->index_failed = 0;
+	list->head = NULL;
+	list->tail = NULL;
+	list->count = 0;
 }
 
 
@@ -1611,7 +1787,7 @@ char_link(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
 			hoedown_buffer_put(id, data + link_b, link_e - link_b);
 		}
 
-		lr = find_link_ref(doc->refs, id->data, id->size);
+		lr = find_link_ref(&doc->refs, id->data, id->size);
 		if (!lr)
 			goto cleanup;
 
@@ -1634,7 +1810,7 @@ char_link(hoedown_buffer *ob, hoedown_document *doc, uint8_t *data, size_t offse
 		replace_spacing(id, data + 1, txt_e - 1);
 
 		/* finding the link_ref */
-		lr = find_link_ref(doc->refs, id->data, id->size);
+		lr = find_link_ref(&doc->refs, id->data, id->size);
 		if (!lr)
 			goto cleanup;
 
@@ -3871,6 +4047,7 @@ is_footnote(const uint8_t *data, size_t beg, size_t end, size_t *last, struct fo
 		ref->contents = contents;
 		hoedown_buffer_put(name, data + id_offset, id_end - id_offset);
 		ref->name = name;
+		index_footnote_ref(list, ref);
 	}
 
 	return 1;
@@ -3938,7 +4115,7 @@ ref_attribute(const uint8_t *data, size_t *beg, size_t *end, uint8_t attr_activa
 
 /* is_ref • returns whether a line is a reference or not */
 static int
-is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref **refs, int special_attribute, uint8_t attr_activation)
+is_ref(const uint8_t *data, size_t beg, size_t end, size_t *last, struct link_ref_table *refs, int special_attribute, uint8_t attr_activation)
 {
 /*	int n; */
 	size_t i = 0, eol;
@@ -4267,8 +4444,9 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 	/* Preallocate enough space for our buffer to avoid expanding while copying */
 	hoedown_buffer_grow(text, size);
 
-	/* reset the references table */
-	memset(&doc->refs, 0x0, REF_TABLE_SIZE * sizeof(void *));
+	/* reset the references table, with a fresh seed per render */
+	memset(&doc->refs, 0x0, sizeof(doc->refs));
+	doc->refs.seed = hoedown_hash_seed();
 
 	footnotes_enabled = doc->ext_flags & HOEDOWN_EXT_FOOTNOTES;
 
@@ -4276,6 +4454,8 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 	if (footnotes_enabled) {
 		memset(&doc->footnotes_found, 0x0, sizeof(doc->footnotes_found));
 		memset(&doc->footnotes_used, 0x0, sizeof(doc->footnotes_used));
+		doc->footnotes_found.seed = hoedown_hash_seed();
+		doc->footnotes_used.seed = doc->footnotes_found.seed;
 	}
 
 	/* first pass: looking for references, copying everything else */
@@ -4310,7 +4490,7 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 				i++;
 			}
 			beg = end;
-		} else if (is_ref(data, beg, size, &end, doc->refs,
+		} else if (is_ref(data, beg, size, &end, &doc->refs,
 				(doc->ext_flags & HOEDOWN_EXT_SPECIAL_ATTRIBUTE) != 0, doc->attr_activation)) {
 			if (doc->md.ref) {
 				hoedown_buffer original = { NULL, 0, 0, 0, NULL, NULL, NULL };
@@ -4362,7 +4542,7 @@ hoedown_document_render(hoedown_document *doc, hoedown_buffer *ob, const uint8_t
 
 	/* clean-up */
 	hoedown_buffer_free(text);
-	free_link_refs(doc->refs);
+	free_link_refs(&doc->refs);
 	if (footnotes_enabled) {
 		free_footnote_list(&doc->footnotes_found, 1);
 		free_footnote_list(&doc->footnotes_used, 0);
@@ -4380,8 +4560,9 @@ hoedown_document_render_inline(hoedown_document *doc, hoedown_buffer *ob, const 
 	hoedown_buffer *text = hoedown_buffer_new(64);
 	int footnotes_enabled;
 
-	/* reset the references table */
-	memset(&doc->refs, 0x0, REF_TABLE_SIZE * sizeof(void *));
+	/* reset the references table, with a fresh seed per render */
+	memset(&doc->refs, 0x0, sizeof(doc->refs));
+	doc->refs.seed = hoedown_hash_seed();
 
 	footnotes_enabled = doc->ext_flags & HOEDOWN_EXT_FOOTNOTES;
 
@@ -4389,6 +4570,8 @@ hoedown_document_render_inline(hoedown_document *doc, hoedown_buffer *ob, const 
 	if (footnotes_enabled) {
 		memset(&doc->footnotes_found, 0x0, sizeof(doc->footnotes_found));
 		memset(&doc->footnotes_used, 0x0, sizeof(doc->footnotes_used));
+		doc->footnotes_found.seed = hoedown_hash_seed();
+		doc->footnotes_used.seed = doc->footnotes_found.seed;
 	}
 
 	/* first pass: expand tabs and process newlines */

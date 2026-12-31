@@ -16,13 +16,13 @@ HOEDOWN_SRC = \
 all: hoedown.dll hoedown.exe smartypants.exe
 
 hoedown.dll: $(HOEDOWN_SRC) hoedown.def
-	$(CC) $(HOEDOWN_SRC) hoedown.def /link /DLL $(LDFLAGS) /out:$@
+	$(CC) $(HOEDOWN_SRC) hoedown.def /link /DLL $(LDFLAGS) bcrypt.lib /out:$@
 
 hoedown.exe: bin\hoedown.obj $(HOEDOWN_SRC)
-	$(CC) bin\hoedown.obj $(HOEDOWN_SRC) /link $(LDFLAGS) /out:$@
+	$(CC) bin\hoedown.obj $(HOEDOWN_SRC) /link $(LDFLAGS) bcrypt.lib /out:$@
 
 smartypants.exe: bin\smartypants.obj $(HOEDOWN_SRC)
-	$(CC) bin\smartypants.obj $(HOEDOWN_SRC) /link $(LDFLAGS) /out:$@
+	$(CC) bin\smartypants.obj $(HOEDOWN_SRC) /link $(LDFLAGS) bcrypt.lib /out:$@
 
 # Housekeeping
 

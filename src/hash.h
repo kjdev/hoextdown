@@ -15,6 +15,7 @@ typedef void (hoedown_hash_value_destruct) (void *data);
 
 struct hoedown_hash_item {
     char *key;
+    size_t key_len;
     void *value;
     hoedown_hash_value_destruct *destruct;
     hoedown_hash_item *next;
@@ -24,7 +25,21 @@ struct hoedown_hash_item {
 struct hoedown_hash {
     hoedown_hash_item **items;
     size_t asize;
+    size_t count;
+    unsigned int seed;
 };
+
+/* hoedown_hash_seed: a fresh per-table seed, from the OS entropy
+ * source where one is available.  Tables keyed with different
+ * seeds place the same keys in unrelated buckets, so a collision
+ * set prepared offline for one seed does not transfer. */
+unsigned int hoedown_hash_seed(void);
+
+/* hoedown_hash_keyed: keyed hash of a byte string.  When fold_case
+ * is set, ASCII letters are folded to lower case first, matching
+ * the case-insensitive label comparison in document.c. */
+unsigned int hoedown_hash_keyed(unsigned int seed, const char *key,
+                                size_t key_len, int fold_case);
 
 hoedown_hash * hoedown_hash_new(size_t size);
 void hoedown_hash_free(hoedown_hash *hash);
